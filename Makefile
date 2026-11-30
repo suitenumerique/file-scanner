@@ -141,6 +141,12 @@ test: create-env-files
 	@$(COMPOSE_RUN) -e APP_CONFIG=config.TestConfig app python -m pytest
 .PHONY: test
 
+# -- Release
+
+release: ## create a release branch (asks for the version; see CONTRIBUTING.md)
+	@bin/release.py
+.PHONY: release
+
 # -- Help
 
 help:

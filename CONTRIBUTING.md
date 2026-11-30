@@ -45,6 +45,45 @@ scope:
 🔒️(scanner) validate webhook_url against the SSRF guard
 ```
 
+## Changelog
+
+Add a line to [`CHANGELOG.md`](CHANGELOG.md), under `## [Unreleased]`, in each
+pull request that changes what users or operators see: features, fixes,
+dependency and security bumps, breaking changes. Format is
+[Keep a Changelog](https://keepachangelog.com/en/1.0.0): pick the section
+(`### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`,
+`### Security`, creating it if needed), and write the PR title, under 80
+characters per line:
+
+```markdown
+## [Unreleased]
+
+### Security
+
+- 🔒(deps) refresh the base images for glibc 2.41-12+deb13u5
+```
+
+Mark breaking changes with `(breaking)`. Tests, refactors and CI-only changes
+don't need a line.
+
+## Releases
+
+```bash
+make release        # asks for patch/minor/major and the version
+```
+
+From a clean `main`, `bin/release.py` creates `release/X.Y.Z`, moves the
+`[Unreleased]` entries under `## [X.Y.Z] - <date>`, bumps the version
+(`pyproject.toml`, `src/version.py`, `uv.lock`), commits and pushes. Once the
+release PR is merged, tag `main` with the changelog section as the message —
+the tag publishes the image and the Helm chart:
+
+```bash
+bin/release.py --notes X.Y.Z > /tmp/notes
+git tag -s vX.Y.Z -F /tmp/notes
+git push origin vX.Y.Z
+```
+
 ## Pull requests
 
 - Target the default branch.
