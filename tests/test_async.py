@@ -664,7 +664,7 @@ def test_the_submitted_version_is_carried_into_the_message(auth_client):
 
 
 def test_task_metrics_on_success(run_task):
-    downloads = sample("filescanner_downloads_total", outcome="ok")
+    downloads = sample("filescanner_downloads_total", outcome="ok", api_client="")
     scans = sample(
         "filescanner_scans_total",
         scanner="clamav",
@@ -683,11 +683,14 @@ def test_task_metrics_on_success(run_task):
     jobs = sample(
         "filescanner_async_jobs_total", status="done", error_kind="", api_client=""
     )
-    sizes = sample("filescanner_file_size_bytes_sum", mode="async")
+    sizes = sample("filescanner_file_size_bytes_sum", mode="async", api_client="")
 
     run_task(chunks=[b"1234", b"567"])
 
-    assert sample("filescanner_downloads_total", outcome="ok") == downloads + 1
+    assert (
+        sample("filescanner_downloads_total", outcome="ok", api_client="")
+        == downloads + 1
+    )
     assert (
         sample(
             "filescanner_scans_total",
@@ -715,7 +718,10 @@ def test_task_metrics_on_success(run_task):
         )
         == jobs + 1
     )
-    assert sample("filescanner_file_size_bytes_sum", mode="async") == sizes + 7
+    assert (
+        sample("filescanner_file_size_bytes_sum", mode="async", api_client="")
+        == sizes + 7
+    )
 
 
 @pytest.mark.parametrize(
@@ -735,7 +741,7 @@ def test_task_metrics_on_success(run_task):
     ],
 )
 def test_task_metrics_on_download_failure(run_task, kwargs, outcome, error_kind):
-    before = sample("filescanner_downloads_total", outcome=outcome)
+    before = sample("filescanner_downloads_total", outcome=outcome, api_client="")
     jobs = sample(
         "filescanner_async_jobs_total",
         status="error",
@@ -743,7 +749,10 @@ def test_task_metrics_on_download_failure(run_task, kwargs, outcome, error_kind)
         api_client="",
     )
     run_task(**kwargs)
-    assert sample("filescanner_downloads_total", outcome=outcome) == before + 1
+    assert (
+        sample("filescanner_downloads_total", outcome=outcome, api_client="")
+        == before + 1
+    )
     assert (
         sample(
             "filescanner_async_jobs_total",
@@ -757,9 +766,12 @@ def test_task_metrics_on_download_failure(run_task, kwargs, outcome, error_kind)
 
 def test_task_metrics_on_download_timeout(run_task, monkeypatch):
     monkeypatch.setattr(tasks.settings, "download_max_seconds", -1)
-    before = sample("filescanner_downloads_total", outcome="timeout")
+    before = sample("filescanner_downloads_total", outcome="timeout", api_client="")
     run_task()
-    assert sample("filescanner_downloads_total", outcome="timeout") == before + 1
+    assert (
+        sample("filescanner_downloads_total", outcome="timeout", api_client="")
+        == before + 1
+    )
 
 
 def test_webhook_metrics():

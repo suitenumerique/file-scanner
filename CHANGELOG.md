@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- 📈(metrics) label scan duration, file size and downloads by `api_client`
+
 ### Fixed
 
 - 🐛(ci) drop the index annotation from the multi-arch manifest

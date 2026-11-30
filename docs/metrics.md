@@ -19,7 +19,7 @@ Both require `Authorization: Bearer <PROMETHEUS_API_KEY>` when that key is set
 | --- | --- |
 | `mode` | `sync` (`POST /scan`, web process) / `async` (`POST /scan-async`, worker) |
 | `verdict` | `clean`, `malware`, `flagged`, `partial`, `error` — see [categories.md](categories.md) |
-| `api_client` | the caller's JWT `iss` (`drive`, `transfers`, …). Only on the counters that attribute work to a caller, not on histograms. |
+| `api_client` | the caller's JWT `iss` (`drive`, `transfers`, …). On the scan metrics (runs, reports, duration, file size), async jobs and downloads; not on webhooks or HTTP. |
 | `scanner` / `category` | engine (`clamav`, `exav`, `jcop`) / axis (`malware`, …) |
 | `queue` | `scans`, `webhooks` (the per-container `ping.<hostname>` healthcheck queues are left out) |
 
@@ -30,9 +30,9 @@ Both require `Authorization: Bearer <PROMETHEUS_API_KEY>` when that key is set
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
 | `filescanner_scans_total` | counter | scanner, category, verdict, mode, api_client | One per scanner run. An async job retried after a transient failure counts once per attempt. |
-| `filescanner_scan_duration_seconds` | histogram | scanner, verdict, mode | Duration of one scanner run (buckets 50 ms … 15 min). |
+| `filescanner_scan_duration_seconds` | histogram | scanner, verdict, mode, api_client | Duration of one scanner run (buckets 50 ms … 15 min). |
 | `filescanner_reports_total` | counter | category, verdict, mode, api_client | One per category per result returned to a caller, after combining the category's scanners — what the caller was told. |
-| `filescanner_file_size_bytes` | histogram | mode | Size of the scanned file (plaintext, after decryption). Buckets 1 KiB … 4 GiB, ×4. |
+| `filescanner_file_size_bytes` | histogram | mode, api_client | Size of the scanned file (plaintext, after decryption). Buckets 1 KiB … 4 GiB, ×4. |
 
 ### HTTP
 
@@ -88,8 +88,8 @@ exporter (e.g. Alloy's `prometheus.exporter.redis`).
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
 | `filescanner_async_jobs_total` | counter | status, error_kind, api_client | Jobs that reached a terminal result: `status` `done` / `error`, `error_kind` `file` / `transient` (empty when done). |
-| `filescanner_downloads_total` | counter | outcome | `ok`, `too_large`, `timeout`, `decrypt_failed`, `blocked` (allowlist / SSRF guard), `http_error`, `error`. |
-| `filescanner_download_duration_seconds` | histogram | | Successful downloads, decryption included. |
+| `filescanner_downloads_total` | counter | outcome, api_client | `ok`, `too_large`, `timeout`, `decrypt_failed`, `blocked` (allowlist / SSRF guard), `http_error`, `error`. |
+| `filescanner_download_duration_seconds` | histogram | api_client | Successful downloads, decryption included. |
 | `filescanner_webhook_deliveries_total` | counter | outcome | `ok`; `retry` (failed, will be retried); `gave_up` (failed on its last attempt, dead-lettered); `blocked` (host rejected, dropped). |
 | `filescanner_webhook_duration_seconds` | histogram | | One webhook POST, whatever its outcome. |
 | `filescanner_worker_queues` | gauge | queue | 1 per queue the worker consumes (`WORKER_QUEUES`), served whether the worker is idle or busy. dramatiq stops the whole worker when one of its processes dies, so the series disappears with it: `sum` counts the live workers per queue. |
@@ -175,8 +175,8 @@ sum by (category, api_client) (rate(filescanner_reports_total{verdict="malware"}
 sum by (scanner) (rate(filescanner_scans_total{verdict="error"}[5m]))
   / sum by (scanner) (rate(filescanner_scans_total[5m]))
 
-# p95 scan time
-histogram_quantile(0.95, sum by (le, scanner) (rate(filescanner_scan_duration_seconds_bucket[10m])))
+# p95 scan time, per engine and caller
+histogram_quantile(0.95, sum by (le, scanner, api_client) (rate(filescanner_scan_duration_seconds_bucket[10m])))
 
 # Async jobs waiting too long (alert)
 max by (queue) (filescanner_queue_oldest_message_age_seconds) > 600

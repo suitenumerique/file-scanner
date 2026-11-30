@@ -381,9 +381,11 @@ def scan_task(
         # is what makes a slow job readable without subtracting timestamps.
         elapsed = timeit.default_timer() - download_start
         downloaded = True
-        metrics.DOWNLOADS.labels("ok").inc()
-        metrics.DOWNLOAD_DURATION.observe(elapsed)
-        metrics.FILE_SIZE.labels(metrics.ASYNC).observe(os.path.getsize(file_path))
+        metrics.DOWNLOADS.labels("ok", api_client).inc()
+        metrics.DOWNLOAD_DURATION.labels(api_client).observe(elapsed)
+        metrics.FILE_SIZE.labels(metrics.ASYNC, api_client).observe(
+            os.path.getsize(file_path)
+        )
         logger.info(
             f"Job {job_id} downloaded {read} bytes in {elapsed:.1f}s "
             f"({read / max(elapsed, 1e-6) / 1e6:.1f} MB/s)"
@@ -399,7 +401,7 @@ def scan_task(
         )
 
     except FileError as exc:
-        metrics.DOWNLOADS.labels(exc.reason).inc()
+        metrics.DOWNLOADS.labels(exc.reason, api_client).inc()
         logger.error(f"Job {job_id} file error: {exc}")
         _report_error(result, webhook_url, api_client, wire_version, "file", str(exc))
         return
@@ -407,7 +409,7 @@ def scan_task(
     except encryption.DecryptionError as exc:
         # A retry can't fix bad bytes or a bad key — report as a file error so
         # the caller drops the file instead of looping. Never log the key.
-        metrics.DOWNLOADS.labels("decrypt_failed").inc()
+        metrics.DOWNLOADS.labels("decrypt_failed", api_client).inc()
         logger.error(f"Job {job_id} decryption failed: {exc}")
         _report_error(
             result,
@@ -420,7 +422,7 @@ def scan_task(
         return
 
     except SSRFValidationError as exc:
-        metrics.DOWNLOADS.labels("blocked").inc()
+        metrics.DOWNLOADS.labels("blocked", api_client).inc()
         logger.error(f"Job {job_id} blocked by scan policy: {exc}")
         _report_error(
             result,
@@ -435,7 +437,7 @@ def scan_task(
     except http_requests.RequestException as exc:
         # Download failures report at once: the URL is frozen in the task args,
         # so a stale/expired presigned URL wouldn't recover on retry.
-        metrics.DOWNLOADS.labels("http_error").inc()
+        metrics.DOWNLOADS.labels("http_error", api_client).inc()
         logger.error(f"Job {job_id} download failed: {exc}")
         _report_error(
             result,
@@ -449,7 +451,7 @@ def scan_task(
 
     except Exception as exc:
         if not downloaded:
-            metrics.DOWNLOADS.labels("error").inc()
+            metrics.DOWNLOADS.labels("error", api_client).inc()
         logger.error(f"Job {job_id} unexpected error: {exc}")
         if _retries_exhausted():
             _report_error(
