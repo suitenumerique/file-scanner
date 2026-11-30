@@ -20,8 +20,8 @@ ARG UV_DIGEST=sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv-bin
 
 # ---- uv + managed Python ----
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS uv
-ENV MIN_UPDATE_DATE="2026-11-16"
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS uv
+ENV MIN_UPDATE_DATE="2026-11-30"
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -78,7 +78,7 @@ CMD ["python", "-c", "import os, uvicorn; uvicorn.run('app:app', host='0.0.0.0',
 # cc-debian13 provides glibc + libstdc++ for the compiled wheels (pydantic-core,
 # uvloop, httptools); everything else is pure Python. Runs as `nonroot`.
 # Debug with: docker run --entrypoint=sh gcr.io/distroless/cc-debian13:debug-nonroot
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2 AS runtime-distroless-prod
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime-distroless-prod
 WORKDIR /app
 COPY --from=python-stripped /opt/python /opt/python
 COPY --from=build /venv /venv
