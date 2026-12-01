@@ -8,11 +8,24 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- ✨(worker) `WORKER_SCAN_TIME_LIMIT` sets the async scan job's time limit,
+  which was dramatiq's fixed 600 s, with a boot-time warning when
+  `DOWNLOAD_MAX_SECONDS` plus an engine's timeout does not fit inside it
+- ✨(exav) `EXAV_TIMEOUT`, the exav socket timeout, which was `CLAMAV_TIMEOUT`
+  (still its default)
+
 ### Changed
 
 - 📈(metrics) label scan duration, file size and downloads by `api_client`
 
 ### Fixed
+
+- 🐛(worker) report a scan job interrupted by its time limit as a
+  `scan_time_limit` error (`transient` during the download, `file` once the
+  file is downloaded) instead of retrying it twice and dropping it
+  without a verdict (#31)
 
 - 🐛(ci) drop the index annotation from the multi-arch manifest
 

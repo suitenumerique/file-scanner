@@ -6,7 +6,7 @@ import timeit
 import uuid
 
 import requests as http_requests
-from dramatiq.middleware import CurrentMessage
+from dramatiq.middleware import CurrentMessage, TimeLimitExceeded
 
 import encryption
 import jwt_auth
@@ -305,6 +305,9 @@ def _write_decrypted(response, file_path, download_start, enc):
     max_retries=MAX_RETRIES,
     min_backoff=30_000,
     max_backoff=30_000,
+    # The whole job (download + scan). Without it dramatiq's default 600 s
+    # applies, whatever the download and engine budgets say.
+    time_limit=settings.worker_scan_time_limit * 1000,
 )
 def scan_task(
     job_id,
@@ -336,16 +339,100 @@ def scan_task(
     already queued by an older worker is answered in the shape its caller
     expects.
     """
-    file_path = None
     result = {"job_id": job_id, "filename": filename, "metadata": metadata}
+    job = _JobState()
+    try:
+        _run_scan_job(
+            job,
+            result,
+            job_id,
+            url,
+            scanners,
+            webhook_url,
+            api_client,
+            encryption_params,
+            wire_version,
+        )
+    except TimeLimitExceeded:
+        # Caught here, around the whole job, because dramatiq raises it
+        # wherever the thread is when WORKER_SCAN_TIME_LIMIT expires: in the
+        # download, the scan, an error handler or the delivery. It fires once
+        # per message, so this handler and the cleanup below run to the end.
+        _report_time_limit(job, result, job_id, webhook_url, api_client, wire_version)
+    finally:
+        if job.file_path and os.path.exists(job.file_path):
+            os.remove(job.file_path)
+
+
+class _JobState:
+    """What :func:`scan_task` needs to know of a job :func:`_run_scan_job`
+    stopped partway: the file to remove, and whether the download finished."""
+
+    file_path = None
+    downloaded = False
+
+
+def _report_time_limit(job, result, job_id, webhook_url, api_client, wire_version):
+    """Report a job dramatiq interrupted at WORKER_SCAN_TIME_LIMIT.
+
+    ``TimeLimitExceeded`` is a BaseException: left alone it would skip the
+    task's handlers and be retried, running into the same limit twice more,
+    then the job would be dropped without a result. It is reported instead,
+    and not retried:
+
+    - during the download, as ``transient``: a slow source may be faster on
+      a later submission;
+    - once the file is downloaded, as ``file``: the engines take that long on
+      this file, so a new submission hits the same limit.
+
+    A job whose result was already being delivered when the limit expired is
+    left as it is, so the caller is not answered twice.
+    """
+    limit = settings.worker_scan_time_limit
+    if "status" in result:
+        logger.error(
+            f"Job {job_id} reached the {limit}s job time limit after its result"
+        )
+        return
+    if job.downloaded:
+        phase, kind = "scan", "file"
+    else:
+        phase, kind = "download", "transient"
+        metrics.DOWNLOADS.labels("timeout", api_client).inc()
+    logger.error(f"Job {job_id} interrupted at the {limit}s job time limit ({phase})")
+    _report_error(
+        result,
+        webhook_url,
+        api_client,
+        wire_version,
+        kind,
+        f"scan_time_limit: job exceeded WORKER_SCAN_TIME_LIMIT ({limit}s) "
+        f"during the {phase}",
+    )
+
+
+def _run_scan_job(
+    job,
+    result,
+    job_id,
+    url,
+    scanners,
+    webhook_url,
+    api_client,
+    encryption_params,
+    wire_version,
+):
+    """The body of :func:`scan_task`: download, scan, report. Records the
+    downloaded file and the download's completion on ``job``."""
     report = None
-    downloaded = False  # past the download: later failures aren't download ones
     try:
         # Defense in depth: re-enforce the allowlist + SSRF guard at the worker
         # (the request-layer check isn't the only way a job can reach us).
         assert_scannable(url, webhook_url)
 
-        file_path = os.path.join(settings.download_dir, str(uuid.uuid4()))
+        job.file_path = file_path = os.path.join(
+            settings.download_dir, str(uuid.uuid4())
+        )
         response = _session.get(url, timeout=settings.url_download_timeout, stream=True)
         response.raise_for_status()
 
@@ -380,7 +467,7 @@ def scan_task(
         # DOWNLOAD_MAX_SECONDS is enforced on this duration already; logging it
         # is what makes a slow job readable without subtracting timestamps.
         elapsed = timeit.default_timer() - download_start
-        downloaded = True
+        job.downloaded = True
         metrics.DOWNLOADS.labels("ok", api_client).inc()
         metrics.DOWNLOAD_DURATION.labels(api_client).observe(elapsed)
         metrics.FILE_SIZE.labels(metrics.ASYNC, api_client).observe(
@@ -450,7 +537,7 @@ def scan_task(
         return
 
     except Exception as exc:
-        if not downloaded:
+        if not job.downloaded:
             metrics.DOWNLOADS.labels("error", api_client).inc()
         logger.error(f"Job {job_id} unexpected error: {exc}")
         if _retries_exhausted():
@@ -459,10 +546,6 @@ def scan_task(
             )
             return
         raise
-
-    finally:
-        if file_path and os.path.exists(file_path):
-            os.remove(file_path)
 
     # Download + scan succeeded. When every deciding scanner failed transiently
     # and nothing was detected, retry the whole job; report only once the budget

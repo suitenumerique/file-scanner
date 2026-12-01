@@ -17,6 +17,7 @@ from scanner import (
     category_map,
     resolve_scanners,
     run_scanners,
+    time_budget_warnings,
     validate_registry,
 )
 from scanners.clamav import (
@@ -127,6 +128,43 @@ def test_category_map_parses_json(monkeypatch):
 
 def test_validate_registry_ok():
     validate_registry()  # the test config is consistent
+
+
+# --- time budget (boot warning) ---
+
+
+def test_time_budget_fits_by_default():
+    # DOWNLOAD_MAX_SECONDS (300) + CLAMAV_TIMEOUT (300) == the 600 s limit.
+    assert time_budget_warnings() == []
+
+
+def test_time_budget_warns_per_engine_past_the_limit(monkeypatch):
+    monkeypatch.setattr(scanner_mod.settings, "exav_hosts", "exav1:3310")
+    monkeypatch.setattr(
+        scanner_mod.settings, "default_scanners", '{"malware": ["clamav", "exav"]}'
+    )
+    monkeypatch.setattr(scanner_mod.settings, "exav_timeout", 930)
+    (warning,) = time_budget_warnings()
+    assert "exav timeout (930s)" in warning
+    assert "WORKER_SCAN_TIME_LIMIT (600s)" in warning
+    monkeypatch.setattr(scanner_mod.settings, "worker_scan_time_limit", 1260)
+    assert time_budget_warnings() == []
+
+
+def test_exav_timeout_defaults_to_clamav_timeout(monkeypatch):
+    from scanners.exav import exav_timeout
+
+    monkeypatch.setattr(scanner_mod.settings, "clamav_timeout", 42)
+    assert exav_timeout() == 42
+    monkeypatch.setattr(scanner_mod.settings, "exav_timeout", 930)
+    assert exav_timeout() == 930
+
+
+def test_empty_exav_timeout_is_unset():
+    # `EXAV_TIMEOUT=` in an env file (docker compose) must not fail the boot.
+    from config import Settings
+
+    assert Settings(exav_timeout="").exav_timeout is None
 
 
 def test_validate_registry_rejects_unknown_scanner(monkeypatch):

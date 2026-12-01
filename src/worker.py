@@ -85,7 +85,12 @@ def prepare_metrics_dir():
 if __name__ == "__main__":
     prepare_metrics_dir()
 
-    from scanner import validate_registry
+    import logging
+
+    from scanner import time_budget_warnings, validate_registry
 
     validate_registry()  # fail fast on an inconsistent category/scanner config
+    # Warn, don't fail: a budget past the limit only bites on slow jobs.
+    for warning in time_budget_warnings():
+        logging.getLogger("file-scanner").warning(warning)
     sys.exit(main(make_argument_parser().parse_args(build_argv())))

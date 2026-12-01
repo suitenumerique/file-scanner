@@ -320,6 +320,72 @@ def test_task_connection_error_is_transient(run_task):
     assert sent["error_kind"] == "transient"
 
 
+def test_scan_task_time_limit_is_configurable():
+    # Without it dramatiq's default TimeLimit (600 s) applies to the whole job.
+    assert scan_task.options["time_limit"] == settings.worker_scan_time_limit * 1000
+
+
+def _time_limit(*_a, **_k):
+    from dramatiq.middleware import TimeLimitExceeded
+
+    raise TimeLimitExceeded()
+
+
+def _downloads():
+    return set(os.listdir(settings.download_dir))
+
+
+def test_task_time_limit_during_scan_is_a_file_error_not_retried(run_task):
+    # The engines take that long on this file: a new submission would hit the
+    # same limit, so it is reported as `file`, and not retried even with
+    # retry budget left.
+    before = _downloads()
+    message = mock.MagicMock(options={"retries": 0})
+    with mock.patch.object(
+        tasks.CurrentMessage, "get_current_message", return_value=message
+    ):
+        (sent,) = run_task(instream=_time_limit)
+    assert sent["status"] == "error"
+    assert sent["error_kind"] == "file"
+    assert sent["error"].startswith("scan_time_limit:")
+    assert sent["error"].endswith("during the scan")
+    assert _downloads() == before  # the downloaded file is removed
+
+
+def test_task_time_limit_during_download_is_transient(run_task):
+    before = sample("filescanner_downloads_total", outcome="timeout", api_client="")
+    (sent,) = run_task(get=_time_limit)
+    assert sent["error_kind"] == "transient"
+    assert sent["error"].endswith("during the download")
+    assert (
+        sample("filescanner_downloads_total", outcome="timeout", api_client="")
+        == before + 1
+    )
+
+
+def test_task_time_limit_after_the_scan_is_still_reported(run_task, monkeypatch):
+    # The limit can expire past the scan's try block (here on the completion
+    # log line, before delivery): it must not escape to dramatiq's retry.
+    def _info(msg, *a, **k):
+        if "complete" in msg:
+            _time_limit()
+
+    monkeypatch.setattr(tasks.logger, "info", _info)
+    (sent,) = run_task()
+    assert sent["error_kind"] == "file"
+    assert sent["error"].startswith("scan_time_limit:")
+
+
+def test_task_time_limit_during_delivery_does_not_answer_twice(run_task):
+    # The result is already on its way: the interruption must not send a
+    # second, contradictory one.
+    with mock.patch.object(tasks, "_finalize") as finalize:
+        finalize.side_effect = _time_limit
+        sent = run_task()
+    assert sent == []
+    assert finalize.call_count == 1
+
+
 def test_task_ssrf_blocked_is_file(run_task):
     from ssrf import SSRFValidationError
 
