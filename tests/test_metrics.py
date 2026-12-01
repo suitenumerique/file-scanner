@@ -42,12 +42,15 @@ def test_sync_scan_records_scanner_report_and_size(auth_client, clamav_cd):
         sample("filescanner_scans_total", **scan),
         sample("filescanner_reports_total", **report),
     )
-    sizes = sample("filescanner_file_size_bytes_sum", mode="sync")
+    sizes = sample(
+        "filescanner_file_size_bytes_sum", mode="sync", api_client="dev-issuer"
+    )
     durations = sample(
         "filescanner_scan_duration_seconds_count",
         scanner="clamav",
         verdict="malware",
         mode="sync",
+        api_client="dev-issuer",
     )
 
     r = auth_client.post(SCAN_URL, files={"file": ("f.txt", b"12345")})
@@ -55,13 +58,17 @@ def test_sync_scan_records_scanner_report_and_size(auth_client, clamav_cd):
     assert r.status_code == 200
     assert sample("filescanner_scans_total", **scan) == scans + 1
     assert sample("filescanner_reports_total", **report) == reports + 1
-    assert sample("filescanner_file_size_bytes_sum", mode="sync") == sizes + 5
+    assert (
+        sample("filescanner_file_size_bytes_sum", mode="sync", api_client="dev-issuer")
+        == sizes + 5
+    )
     assert (
         sample(
             "filescanner_scan_duration_seconds_count",
             scanner="clamav",
             verdict="malware",
             mode="sync",
+            api_client="dev-issuer",
         )
         == durations + 1
     )
@@ -408,11 +415,11 @@ _WORKER_SCRIPT = textwrap.dedent(
 
     # Two "worker processes" worth of samples: this one, plus a file written
     # under another PID, as a forked sibling would.
-    metrics.DOWNLOADS.labels("ok").inc(3)
+    metrics.DOWNLOADS.labels("ok", "drive").inc(3)
     from prometheus_client import values
     other = values.MultiProcessValue(lambda: 99999)(
         "counter", "filescanner_downloads", "filescanner_downloads_total",
-        ("outcome",), ("ok",), "",
+        ("outcome", "api_client"), ("ok", "drive"), "",
     )
     other.inc(2)
 
@@ -447,6 +454,8 @@ def test_worker_endpoint_aggregates_processes(tmp_path):
         check=False,
     )
     assert out.returncode == 0, out.stderr
-    assert 'filescanner_downloads_total{outcome="ok"} 5.0' in out.stdout
+    assert (
+        'filescanner_downloads_total{api_client="drive",outcome="ok"} 5.0' in out.stdout
+    )
     assert 'filescanner_worker_queues{queue="scans"} 1.0' in out.stdout
     assert 'filescanner_worker_queues{queue="webhooks"} 1.0' in out.stdout

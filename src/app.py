@@ -381,7 +381,7 @@ def scan(
     # and they can run in parallel.
     data = file.file.read()
     logger.info(f"Scanning {file.filename} for {username} with {names}")
-    metrics.FILE_SIZE.labels(metrics.SYNC).observe(len(data))
+    metrics.FILE_SIZE.labels(metrics.SYNC, username).observe(len(data))
     report = run_scanners(names, lambda: io.BytesIO(data), api_client=username)
     if report.all_errored:
         # Every deciding scanner failed to run and nothing was detected — the

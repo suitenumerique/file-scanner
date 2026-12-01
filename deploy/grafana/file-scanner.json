@@ -33,10 +33,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values({__name__=~\"filescanner_reports_total|filescanner_async_jobs_total\"}, api_client)",
+          "query": "label_values({__name__=~\"filescanner_reports_total|filescanner_async_jobs_total|filescanner_file_size_bytes_count\"}, api_client)",
           "refId": "A"
         },
-        "definition": "label_values({__name__=~\"filescanner_reports_total|filescanner_async_jobs_total\"}, api_client)",
+        "definition": "label_values({__name__=~\"filescanner_reports_total|filescanner_async_jobs_total|filescanner_file_size_bytes_count\"}, api_client)",
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
@@ -97,7 +97,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(filescanner_file_size_bytes_count{mode=~\"$mode\"}[$__rate_interval]))",
+          "expr": "sum(rate(filescanner_file_size_bytes_count{mode=~\"$mode\",api_client=~\"$api_client\"}[$__rate_interval]))",
           "legendFormat": "",
           "refId": "A"
         }
@@ -670,7 +670,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, scanner) (rate(filescanner_scan_duration_seconds_bucket{mode=~\"$mode\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, scanner) (rate(filescanner_scan_duration_seconds_bucket{mode=~\"$mode\",api_client=~\"$api_client\"}[$__rate_interval])))",
           "legendFormat": "p50 {{scanner}}",
           "refId": "A"
         },
@@ -679,7 +679,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, scanner) (rate(filescanner_scan_duration_seconds_bucket{mode=~\"$mode\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, scanner) (rate(filescanner_scan_duration_seconds_bucket{mode=~\"$mode\",api_client=~\"$api_client\"}[$__rate_interval])))",
           "legendFormat": "p95 {{scanner}}",
           "refId": "B"
         }
@@ -730,7 +730,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, mode) (rate(filescanner_file_size_bytes_bucket{mode=~\"$mode\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le, mode) (rate(filescanner_file_size_bytes_bucket{mode=~\"$mode\",api_client=~\"$api_client\"}[$__rate_interval])))",
           "legendFormat": "p50 {{mode}}",
           "refId": "A"
         },
@@ -739,7 +739,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(filescanner_file_size_bytes_bucket{mode=~\"$mode\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(filescanner_file_size_bytes_bucket{mode=~\"$mode\",api_client=~\"$api_client\"}[$__rate_interval])))",
           "legendFormat": "p95 {{mode}}",
           "refId": "B"
         }
@@ -1076,7 +1076,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (outcome) (rate(filescanner_downloads_total[$__rate_interval]))",
+          "expr": "sum by (outcome) (rate(filescanner_downloads_total{api_client=~\"$api_client\"}[$__rate_interval]))",
           "legendFormat": "{{outcome}}",
           "refId": "A"
         },
@@ -1085,7 +1085,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(filescanner_download_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(filescanner_download_duration_seconds_bucket{api_client=~\"$api_client\"}[$__rate_interval])))",
           "legendFormat": "p95 duration (s, right axis)",
           "refId": "B"
         }

@@ -57,8 +57,8 @@ SCANS = Counter(
 
 SCAN_DURATION = Histogram(
     "filescanner_scan_duration_seconds",
-    "Duration of one scanner run, by scanner, verdict and mode.",
-    ["scanner", "verdict", "mode"],
+    "Duration of one scanner run, by scanner, verdict, mode and API client.",
+    ["scanner", "verdict", "mode", "api_client"],
     buckets=_SCAN_DURATION_BUCKETS,
 )
 
@@ -71,8 +71,9 @@ REPORTS = Counter(
 
 FILE_SIZE = Histogram(
     "filescanner_file_size_bytes",
-    "Size of the files scanned (plaintext, after any decryption), by mode.",
-    ["mode"],
+    "Size of the files scanned (plaintext, after any decryption), by mode and "
+    "API client.",
+    ["mode", "api_client"],
     buckets=_FILE_SIZE_BUCKETS,
 )
 
@@ -88,13 +89,16 @@ ASYNC_JOBS = Counter(
 DOWNLOADS = Counter(
     "filescanner_downloads_total",
     "Async source downloads, by outcome: ok, too_large, timeout, "
-    "decrypt_failed, blocked (allowlist / SSRF guard), http_error, error.",
-    ["outcome"],
+    "decrypt_failed, blocked (allowlist / SSRF guard), http_error, error; and "
+    "by API client.",
+    ["outcome", "api_client"],
 )
 
 DOWNLOAD_DURATION = Histogram(
     "filescanner_download_duration_seconds",
-    "Duration of successful async source downloads (decryption included).",
+    "Duration of successful async source downloads (decryption included), by "
+    "API client.",
+    ["api_client"],
     buckets=_DOWNLOAD_DURATION_BUCKETS,
 )
 
@@ -138,7 +142,9 @@ HTTP_DURATION = Histogram(
 def record_scan(result, mode: str, api_client: str = "") -> None:
     """Record one ``scanner.ScannerResult``."""
     SCANS.labels(result.scanner, result.category, result.kind, mode, api_client).inc()
-    SCAN_DURATION.labels(result.scanner, result.kind, mode).observe(result.time)
+    SCAN_DURATION.labels(result.scanner, result.kind, mode, api_client).observe(
+        result.time
+    )
 
 
 def record_report(report, mode: str, api_client: str = "") -> None:
