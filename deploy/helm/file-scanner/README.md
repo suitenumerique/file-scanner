@@ -53,6 +53,7 @@ the chart owns.
 | `exav.dbUrl` | `""` | The prebuilt `.exavdb` the daemon pulls over HTTPS and polls (`exav.dbUrlAllowHttp=true` for an isolated plain-HTTP mirror). Enabling exav requires this or `exav.dbUrlSecret`, which holds the URL in a Secret when it carries credentials. |
 | `redis.enabled` | `true` | Bundled, non-persistent broker. `false` ⇒ set `secrets.WORKER_BROKER_URL`. |
 | `worker.queues` | `webhooks scans` | Run a second release with `scans` / `webhooks` split to keep callbacks prompt under a backlog. |
+| `worker.terminationGracePeriodSeconds` | `config.WORKER_SCAN_TIME_LIMIT` + 90 | Pod shutdown grace (s); must cover the worker's own shutdown wait, `WORKER_SCAN_TIME_LIMIT` + 60 s. |
 | `worker.downloadSizeLimit` | 8Gi | emptyDir for async downloads: ≥ `MAX_URL_SIZE` × concurrent scans. |
 | `clamav.tmpSizeLimit` | 24Gi | clamd spools each stream to `/tmp` before scanning: `StreamMaxLength` × `MaxThreads`. |
 | `ingress`, `metrics.serviceMonitor` | disabled | Standard knobs. |

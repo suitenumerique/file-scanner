@@ -159,6 +159,10 @@ worker:
   livenessProbe:
     periodSeconds: 60
     failureThreshold: 20
+  # Pod shutdown grace (s). Empty: config.WORKER_SCAN_TIME_LIMIT + 90, the
+  # worker's own shutdown wait (limit + 60) plus 30 s for the processes to
+  # exit, so a rollout lets a running scan reach its limit and report it.
+  terminationGracePeriodSeconds: ""
   resources:
     requests:
       cpu: 250m

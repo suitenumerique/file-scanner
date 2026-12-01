@@ -168,9 +168,16 @@ its timeout, so a slow scan comes back as `partial` rather than as a timeout.
 
 The interruption is raised in the worker thread, so it cannot cut a blocking
 socket read short: a job waiting on an engine is stopped once the engine
-replies or the socket times out. Keep the worker's shutdown grace period
-(`terminationGracePeriodSeconds` in the chart) at or above the limit, so a
-rollout lets running scans finish.
+replies or the socket times out.
+
+On shutdown (a rollout, a scale-down), the worker stops taking jobs and waits
+for the running ones for `WORKER_SCAN_TIME_LIMIT` plus 60 s (dramatiq's
+`--worker-shutdown-timeout`, set by `python -m worker`), so a scan runs to its
+limit and reports it; a job still running past that wait is cut off before it
+is acknowledged. The pod's grace period has to cover the wait: the chart sets
+`terminationGracePeriodSeconds` to `WORKER_SCAN_TIME_LIMIT` + 90 s
+(`worker.terminationGracePeriodSeconds` overrides it); outside the chart, give
+the worker at least that long between SIGTERM and SIGKILL.
 
 ## API versions and upgrading
 

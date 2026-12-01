@@ -26,6 +26,10 @@ and this project adheres to
   `scan_time_limit` error (`transient` during the download, `file` once the
   file is downloaded) instead of retrying it twice and dropping it
   without a verdict (#31)
+- 🐛(worker) wait `WORKER_SCAN_TIME_LIMIT` + 60 s for running jobs on
+  shutdown, instead of dramatiq's fixed 600 s; the chart's worker
+  `terminationGracePeriodSeconds` follows the limit (+ 90 s) and can be set
+  with `worker.terminationGracePeriodSeconds`
 
 - 🐛(ci) drop the index annotation from the multi-arch manifest
 
