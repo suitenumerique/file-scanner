@@ -6,7 +6,7 @@ import timeit
 import uuid
 
 import requests as http_requests
-from dramatiq.middleware import CurrentMessage
+from dramatiq.middleware import CurrentMessage, TimeLimitExceeded
 
 import encryption
 import jwt_auth
@@ -138,23 +138,25 @@ class FileError(Exception):
         self.reason = reason
 
 
-def _report_error(result, webhook_url, owner, version, kind, message):
-    """Populate ``result`` with a pre-scan error, then persist + deliver it."""
+def _set_error(result, kind, message):
+    """Make ``result`` a pre-scan error. :func:`scan_task` delivers it."""
     result.update(status=results.ERROR, error_kind=kind, error=message)
-    _finalize(result, webhook_url, owner, version)
 
 
-def _deliver(result, webhook_url, owner, version, report, *, transient_error=False):
-    """Attach the per-scanner report, then persist + deliver the terminal result."""
-    result.update(report.as_dict())  # verdicts + per-scanner breakdown
+def _set_report(result, owner, report, *, transient_error=False):
+    """Attach the per-scanner report to ``result``, the terminal result
+    :func:`scan_task` delivers. ``status`` is written in the same update as
+    the report, so a result with a status always has the report it names."""
     metrics.record_report(report, metrics.ASYNC, owner)
     if transient_error:
-        result.update(
-            status=results.ERROR, error_kind="transient", error="all scanners failed"
-        )
+        outcome = {
+            "status": results.ERROR,
+            "error_kind": "transient",
+            "error": "all scanners failed",
+        }
     else:
-        result["status"] = results.DONE
-    _finalize(result, webhook_url, owner, version)
+        outcome = {"status": results.DONE}
+    result.update({**report.as_dict(), **outcome})  # verdicts + per-scanner breakdown
 
 
 def _finalize(result, webhook_url, owner, version):
@@ -305,6 +307,9 @@ def _write_decrypted(response, file_path, download_start, enc):
     max_retries=MAX_RETRIES,
     min_backoff=30_000,
     max_backoff=30_000,
+    # The whole job (download + scan). Without it dramatiq's default 600 s
+    # applies, whatever the download and engine budgets say.
+    time_limit=settings.worker_scan_time_limit * 1000,
 )
 def scan_task(
     job_id,
@@ -336,16 +341,115 @@ def scan_task(
     already queued by an older worker is answered in the shape its caller
     expects.
     """
-    file_path = None
     result = {"job_id": job_id, "filename": filename, "metadata": metadata}
+    job = _JobState()
+    try:
+        try:
+            # Fills ``result``, or raises for dramatiq to retry the job.
+            _run_scan_job(
+                job,
+                result,
+                job_id,
+                url,
+                scanners,
+                webhook_url,
+                api_client,
+                encryption_params,
+            )
+            _finalize(result, webhook_url, api_client, wire_version)
+            job.delivered = True
+        finally:
+            _remove_download(job)
+    except TimeLimitExceeded:
+        # Caught here, around the whole job, because dramatiq raises it
+        # wherever the thread is when WORKER_SCAN_TIME_LIMIT expires: in the
+        # download, the scan, an error handler, the delivery or the cleanup.
+        # It fires once per message, so this handler runs to the end.
+        _remove_download(job)  # the limit may have cut the cleanup short
+        _report_time_limit(job, result, job_id, webhook_url, api_client, wire_version)
+
+
+class _JobState:
+    """What :func:`scan_task` needs to know of a job the time limit stopped
+    partway: the file to remove, whether the download finished, and whether
+    the result was delivered."""
+
+    file_path = None
+    downloaded = False
+    delivered = False
+
+
+def _remove_download(job):
+    if job.file_path and os.path.exists(job.file_path):
+        os.remove(job.file_path)
+
+
+def _report_time_limit(job, result, job_id, webhook_url, api_client, wire_version):
+    """Report a job dramatiq interrupted at WORKER_SCAN_TIME_LIMIT.
+
+    ``TimeLimitExceeded`` is a BaseException: left alone it would skip the
+    task's handlers and be retried, running into the same limit twice more,
+    then the job would be dropped without a result. It is reported instead,
+    and not retried:
+
+    - during the download, as ``transient``: a slow source may be faster on
+      a later submission;
+    - once the file is downloaded, as ``file``: the engines take that long on
+      this file, so a new submission hits the same limit.
+
+    A job whose result is already built is not turned into an error: if it
+    was delivered, nothing more is sent, so the caller is not answered twice;
+    if the limit cut its delivery short, it is delivered again in full.
+    """
+    limit = settings.worker_scan_time_limit
+    if job.delivered:
+        logger.error(f"Job {job_id} reached the {limit}s job time limit after delivery")
+        return
+    if "status" in result:
+        logger.error(
+            f"Job {job_id} reached the {limit}s job time limit while delivering; "
+            "delivering again"
+        )
+        _finalize(result, webhook_url, api_client, wire_version)
+        return
+    if job.downloaded:
+        phase, kind = "scan", "file"
+    else:
+        phase, kind = "download", "transient"
+        metrics.DOWNLOADS.labels("timeout", api_client).inc()
+    logger.error(f"Job {job_id} interrupted at the {limit}s job time limit ({phase})")
+    _set_error(
+        result,
+        kind,
+        f"scan_time_limit: job exceeded WORKER_SCAN_TIME_LIMIT ({limit}s) "
+        f"during the {phase}",
+    )
+    _finalize(result, webhook_url, api_client, wire_version)
+
+
+def _run_scan_job(
+    job,
+    result,
+    job_id,
+    url,
+    scanners,
+    webhook_url,
+    api_client,
+    encryption_params,
+):
+    """The body of :func:`scan_task`: download, scan, and build the terminal
+    result in ``result``; :func:`scan_task` delivers it. Returns once the
+    result is built, raises for a retry. Records the downloaded file and the
+    download's completion on ``job``."""
     report = None
-    downloaded = False  # past the download: later failures aren't download ones
     try:
         # Defense in depth: re-enforce the allowlist + SSRF guard at the worker
         # (the request-layer check isn't the only way a job can reach us).
         assert_scannable(url, webhook_url)
 
-        file_path = os.path.join(settings.download_dir, str(uuid.uuid4()))
+        job.file_path = file_path = os.path.join(
+            settings.download_dir, str(uuid.uuid4())
+        )
         response = _session.get(url, timeout=settings.url_download_timeout, stream=True)
         response.raise_for_status()
 
@@ -380,7 +484,7 @@ def scan_task(
         # DOWNLOAD_MAX_SECONDS is enforced on this duration already; logging it
         # is what makes a slow job readable without subtracting timestamps.
         elapsed = timeit.default_timer() - download_start
-        downloaded = True
+        job.downloaded = True
         metrics.DOWNLOADS.labels("ok", api_client).inc()
         metrics.DOWNLOAD_DURATION.labels(api_client).observe(elapsed)
         metrics.FILE_SIZE.labels(metrics.ASYNC, api_client).observe(
@@ -403,7 +507,7 @@ def scan_task(
     except FileError as exc:
         metrics.DOWNLOADS.labels(exc.reason, api_client).inc()
         logger.error(f"Job {job_id} file error: {exc}")
-        _report_error(result, webhook_url, api_client, wire_version, "file", str(exc))
+        _set_error(result, "file", str(exc))
         return
 
     except encryption.DecryptionError as exc:
@@ -411,11 +515,8 @@ def scan_task(
         # the caller drops the file instead of looping. Never log the key.
         metrics.DOWNLOADS.labels("decrypt_failed", api_client).inc()
         logger.error(f"Job {job_id} decryption failed: {exc}")
-        _report_error(
+        _set_error(
             result,
-            webhook_url,
-            api_client,
-            wire_version,
             "file",
             f"decryption_failed: {exc}",
         )
@@ -424,11 +525,8 @@ def scan_task(
     except SSRFValidationError as exc:
         metrics.DOWNLOADS.labels("blocked", api_client).inc()
         logger.error(f"Job {job_id} blocked by scan policy: {exc}")
-        _report_error(
+        _set_error(
             result,
-            webhook_url,
-            api_client,
-            wire_version,
             "file",
             f"ssrf_blocked: {exc}",
         )
@@ -439,30 +537,21 @@ def scan_task(
         # so a stale/expired presigned URL wouldn't recover on retry.
         metrics.DOWNLOADS.labels("http_error", api_client).inc()
         logger.error(f"Job {job_id} download failed: {exc}")
-        _report_error(
+        _set_error(
             result,
-            webhook_url,
-            api_client,
-            wire_version,
             "transient",
             f"download_failed: {exc}",
         )
         return
 
     except Exception as exc:
-        if not downloaded:
+        if not job.downloaded:
             metrics.DOWNLOADS.labels("error", api_client).inc()
         logger.error(f"Job {job_id} unexpected error: {exc}")
         if _retries_exhausted():
-            _report_error(
-                result, webhook_url, api_client, wire_version, "transient", str(exc)
-            )
+            _set_error(result, "transient", str(exc))
             return
         raise
-
-    finally:
-        if file_path and os.path.exists(file_path):
-            os.remove(file_path)
 
     # Download + scan succeeded. When every deciding scanner failed transiently
     # and nothing was detected, retry the whole job; report only once the budget
@@ -472,10 +561,8 @@ def scan_task(
     if report.all_errored:
         if not _retries_exhausted():
             raise ScannerError("all scanners failed transiently")
-        _deliver(
-            result, webhook_url, api_client, wire_version, report, transient_error=True
-        )
+        _set_report(result, api_client, report, transient_error=True)
         return
 
     logger.info(f"Async scan job {job_id} complete. Malware: {report.malware}")
-    _deliver(result, webhook_url, api_client, wire_version, report)
+    _set_report(result, api_client, report)

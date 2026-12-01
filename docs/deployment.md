@@ -117,6 +117,8 @@ secrets** — the `*.defaults` keys are throwaway.
 | `CLAMAV_SOCKET` | *(empty)* | Unix socket path; takes precedence over the host list. |
 | `CLAMAV_HOSTS` | `localhost:3310` | `host:port,…` clamav daemon pool; a single entry is one daemon, several enable client-side balancing. |
 | `EXAV_HOSTS` | *(empty)* | `host:port,…` pool for the exav scanner (required to use `exav`). See [Running exav](#running-exav). |
+| `CLAMAV_TIMEOUT` | `300` | Socket timeout (s) on a clamd connection: how long a scan may wait for clamd's verdict. Counts against `WORKER_SCAN_TIME_LIMIT`. |
+| `EXAV_TIMEOUT` | `CLAMAV_TIMEOUT` | Socket timeout (s) on an exav connection. Keep it above the daemon's `EXAV_MAX_SCAN_SECS`, or the worker gives up before exav answers. Counts against `WORKER_SCAN_TIME_LIMIT`. |
 | `JCOP_BASE_URL` / `JCOP_API_KEY` | *(empty)* | jcop backend endpoint + token (required to use `jcop`). |
 | `JCOP_RESULT_TIMEOUT` / `JCOP_SUBMIT_TIMEOUT` / `JCOP_POLL_INTERVAL` | `30` / `600` / `5` | jcop poll timeout / total budget / poll interval (s). |
 | `WORKER_BROKER_URL` | `redis://localhost:6379/0` | Redis broker for async scans. |
@@ -131,13 +133,51 @@ secrets** — the `*.defaults` keys are throwaway.
 | `MAX_UPLOAD_SIZE` | `104857600` (100 MiB) | Max size for a direct `/api/v1.0/scan` upload. |
 | `MAX_URL_SIZE` | `2147483645` | Max size of a file fetched for an async scan — the file the scanners see (the plaintext of a client-encrypted source; its wire bytes get the chunking overhead on top). The default is the most clamav scans in one file (see [clamd size limits](#clamd-size-limits)). |
 | `URL_DOWNLOAD_TIMEOUT` | `30` | Per-read timeout (s) on the async download. |
-| `DOWNLOAD_MAX_SECONDS` | `300` | Total wall-clock budget (s) for an async download. |
+| `DOWNLOAD_MAX_SECONDS` | `300` | Total wall-clock budget (s) for an async download. Counts against `WORKER_SCAN_TIME_LIMIT`. |
+| `WORKER_SCAN_TIME_LIMIT` | `600` | Wall-clock limit (s) on one async scan job: download, decryption and scan together. A job past it is interrupted and reported as a `scan_time_limit` error, not retried. See [Time limits](#time-limits). |
 | `ENCRYPTION_MIN_CHUNK_SIZE` | `4096` (4 KiB) | Floor on a client-encrypted source's `chunk_size` (guards a chunk-count CPU cost). |
 | `ENCRYPTION_MAX_CHUNK_SIZE` | `52428800` (50 MiB) | Ceiling on `chunk_size` — the worker buffers one whole chunk in RAM, so this × worker concurrency bounds memory. |
 | `WEBHOOK_TIMEOUT` / `WEBHOOK_MAX_ATTEMPTS` | `10` / `3` | Per-attempt timeout (s) / attempts before giving up. |
 | `WORKER_RESULT_TTL` | `0` | TTL (s) for an async job's stored result, enabling `GET /api/v1.0/jobs/{job_id}` (record kept in the broker's Redis). `0` = disabled (fully stateless, webhook-only, `webhook_url` mandatory); `> 0` makes `webhook_url` optional. |
 | `ALLOWED_URL_HOSTS` | *(empty)* | If set, **only** these hostnames may be submitted (positive allowlist). |
 | `SSRF_ALLOWED_HOSTS` | *(empty)* | Hosts trusted to resolve to a private/internal address (SSRF bypass). |
+
+### Time limits
+
+An async scan job runs its download, then every engine in parallel, inside
+one wall-clock limit, `WORKER_SCAN_TIME_LIMIT` (600 s by default, dramatiq's
+own default). Past it, dramatiq interrupts the job and the caller gets a
+`scan_time_limit` error, whose `error_kind` depends on where the job was:
+
+- **during the download**: `transient`, since a slow source may be faster on a
+  later submission;
+- **once the file is downloaded**: `file`, since the engines take that long on
+  this file and a new submission would hit the same limit.
+
+The job is not retried either way. So the budgets below have to fit inside it:
+
+```
+DOWNLOAD_MAX_SECONDS + max(engine timeout) <= WORKER_SCAN_TIME_LIMIT
+```
+
+where an engine's timeout is `CLAMAV_TIMEOUT` (clamav), `EXAV_TIMEOUT` (exav)
+or `JCOP_SUBMIT_TIMEOUT` (jcop). The worker logs a warning at boot for each
+engine of `DEFAULT_SCANNERS` that does not fit. The engine's own limit
+(clamd's `MaxScanTime`, exav's `EXAV_MAX_SCAN_SECS`) should in turn stay below
+its timeout, so a slow scan comes back as `partial` rather than as a timeout.
+
+The interruption is raised in the worker thread, so it cannot cut a blocking
+socket read short: a job waiting on an engine is stopped once the engine
+replies or the socket times out.
+
+On shutdown (a rollout, a scale-down), the worker stops taking jobs and waits
+for the running ones for `WORKER_SCAN_TIME_LIMIT` plus 60 s (dramatiq's
+`--worker-shutdown-timeout`, set by `python -m worker`), so a scan runs to its
+limit and reports it; a job still running past that wait is cut off before it
+is acknowledged. The pod's grace period has to cover the wait: the chart sets
+`terminationGracePeriodSeconds` to `WORKER_SCAN_TIME_LIMIT` + 90 s
+(`worker.terminationGracePeriodSeconds` overrides it); outside the chart, give
+the worker at least that long between SIGTERM and SIGKILL.
 
 ## API versions and upgrading
 
@@ -277,6 +317,13 @@ EXAV_DB_URL=https://static.example.org/exav.exavdb   # the file from step 2
 EXAV_UPDATE_INTERVAL_SECS=300   # HEAD on the ETag; a changed file is fetched, checked and swapped in live
 EXAV_MAX_SPILL_BYTES=2200M      # temp space per streamed file — above MAX_URL_SIZE, like clamd's StreamMaxLength
 EXAV_MAX_SCAN_SECS=900          # wall clock per scan (default 120 s): a 2 GiB stream takes minutes
+```
+
+and, on the app and worker, room for that scan (see [Time limits](#time-limits)):
+
+```
+EXAV_TIMEOUT=930                # above EXAV_MAX_SCAN_SECS, so the verdict arrives before the socket gives up
+WORKER_SCAN_TIME_LIMIT=1260     # DOWNLOAD_MAX_SECONDS (300) + EXAV_TIMEOUT + slack
 ```
 
 Every exav flag is also `EXAV_<FLAG>`. The image (`ghcr.io/sylvinus/exav`)

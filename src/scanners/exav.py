@@ -57,6 +57,13 @@ class _ExavClient(clamd.ClamdNetworkSocket):
             self._close_socket()
 
 
+def exav_timeout() -> int:
+    """Socket timeout for exav: ``EXAV_TIMEOUT``, else ``CLAMAV_TIMEOUT``."""
+    if settings.exav_timeout is not None:
+        return settings.exav_timeout
+    return settings.clamav_timeout
+
+
 class ExavScanner(ClamavScanner):
     def __init__(self):
         if not settings.exav_hosts:
@@ -69,7 +76,7 @@ class ExavScanner(ClamavScanner):
         # exav uses a TCP host pool (no unix socket); pick one at random per scan.
         _, hosts = self._endpoints()
         host, port = random.choice(hosts)  # noqa: S311 — load balancing, not crypto
-        return _ExavClient(host=host, port=port, timeout=settings.clamav_timeout)
+        return _ExavClient(host=host, port=port, timeout=exav_timeout())
 
     def scan(self, fileobj) -> Verdict:
         try:

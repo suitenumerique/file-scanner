@@ -544,6 +544,50 @@ def validate_registry() -> None:
             )
 
 
+def engine_time_budget(name: str) -> int:
+    """The longest (s) an engine can hold a scan before failing it: the socket
+    timeout of the clamd-protocol engines, jcop's total submit budget. A
+    socket timeout bounds each wait for the daemon's reply, so it is the
+    reply-wait that matters for a large file (the stream itself goes at
+    network speed)."""
+    if name == "clamav":
+        return settings.clamav_timeout
+    if name == "exav":
+        from scanners.exav import exav_timeout
+
+        return exav_timeout()
+    if name == "jcop":
+        return settings.jcop_submit_timeout
+    raise KeyError(name)
+
+
+def time_budget_warnings() -> list[str]:
+    """Async-scan time budgets that don't fit inside WORKER_SCAN_TIME_LIMIT.
+
+    A job runs the download, then every engine in parallel; dramatiq
+    interrupts it past the limit, so an engine allowed to run longer than what
+    the download leaves is cut off before it can answer. Checked against the
+    engines of ``DEFAULT_SCANNERS``. Returns one message per offending engine
+    (empty when everything fits); the worker logs them at boot."""
+    limit = settings.worker_scan_time_limit
+    download = settings.download_max_seconds
+    engines = dict.fromkeys(n for names in category_map().values() for n in names)
+    warnings = []
+    for name in engines:
+        if name not in _BUILDERS:
+            continue  # validate_registry reports it
+        budget = engine_time_budget(name)
+        if download + budget > limit:
+            warnings.append(
+                f"DOWNLOAD_MAX_SECONDS ({download}s) plus the {name} timeout "
+                f"({budget}s) exceeds WORKER_SCAN_TIME_LIMIT ({limit}s): a slow "
+                f"{name} scan of a slowly downloaded file is interrupted and "
+                "reported as scan_time_limit. Raise WORKER_SCAN_TIME_LIMIT or "
+                "lower the others."
+            )
+    return warnings
+
+
 def run_scanners(
     names: list[str], open_file, api_client: str = "", mode: str = metrics.SYNC
 ) -> ScanReport:

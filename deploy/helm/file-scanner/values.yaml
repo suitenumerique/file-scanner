@@ -49,6 +49,14 @@ config:
   MAX_URL_SIZE: "2147483648"
   URL_DOWNLOAD_TIMEOUT: "30"
   DOWNLOAD_MAX_SECONDS: "300"
+  # Wall-clock limit (s) on one async scan job, download and scan together.
+  # Must cover DOWNLOAD_MAX_SECONDS plus the slowest engine's timeout (the
+  # worker warns at boot when it does not; docs/deployment.md#time-limits).
+  # With exav.maxScanSecs at 900, set EXAV_TIMEOUT to ~930 and this to ~1260.
+  WORKER_SCAN_TIME_LIMIT: "600"
+  # Socket timeouts (s) on the engines; EXAV_TIMEOUT defaults to CLAMAV_TIMEOUT.
+  CLAMAV_TIMEOUT: "300"
+  EXAV_TIMEOUT: ""
   ENCRYPTION_MAX_CHUNK_SIZE: "52428800"
   WEBHOOK_TIMEOUT: "10"
   WEBHOOK_MAX_ATTEMPTS: "3"
@@ -151,6 +159,10 @@ worker:
   livenessProbe:
     periodSeconds: 60
     failureThreshold: 20
+  # Pod shutdown grace (s). Empty: config.WORKER_SCAN_TIME_LIMIT + 90, the
+  # worker's own shutdown wait (limit + 60) plus 30 s for the processes to
+  # exit, so a rollout lets a running scan reach its limit and report it.
+  terminationGracePeriodSeconds: ""
   resources:
     requests:
       cpu: 250m

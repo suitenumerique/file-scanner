@@ -12,6 +12,7 @@ injects) and run "eager" (no Redis / worker). Get the active settings via
 
 import os
 
+from pydantic import field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -119,6 +120,16 @@ class Settings(BaseSettings):
     # Comma-separated ``host:port`` list for the exav pool (balanced per scan like
     # CLAMAV_HOSTS). Required to use the exav scanner. (EXAV_HOSTS)
     exav_hosts: str = ""
+    # Socket timeout (s) for an exav connection: the wait for its verdict must
+    # outlast the daemon's own EXAV_MAX_SCAN_SECS. Unset ⇒ CLAMAV_TIMEOUT, which
+    # used to cover both engines. (EXAV_TIMEOUT)
+    exav_timeout: int | None = None
+
+    @field_validator("exav_timeout", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value):
+        # ``EXAV_TIMEOUT=`` in an env file means "not set", not a parse error.
+        return None if value == "" else value
 
     # --- jcop backend ("Je Clique Ou Pas", cyber.gouv.fr) ---
     jcop_base_url: str = ""  # API base, includes the /api/v1 path (JCOP_BASE_URL)
@@ -248,6 +259,13 @@ class Settings(BaseSettings):
     # Redis key prefix for the streams broker; set a distinct value to isolate
     # multiple deployments sharing one Redis. (WORKER_QUEUE_NAMESPACE)
     worker_queue_namespace: str = "file-scanner"
+    # Wall-clock limit (s) on one async scan job — download, decryption and
+    # every engine together. dramatiq interrupts a job that runs longer; the
+    # caller is then told so (a scan_time_limit error, see
+    # docs/deployment.md#time-limits). Raise it with
+    # DOWNLOAD_MAX_SECONDS and the engines' timeouts: the worker warns at boot
+    # when they don't fit inside it. (WORKER_SCAN_TIME_LIMIT)
+    worker_scan_time_limit: int = 600
 
     @classmethod
     def settings_customise_sources(

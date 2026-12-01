@@ -20,6 +20,11 @@ JWT_SIGNING_KID=dev-1
 CLAMAV_HOSTS=clamav:3310
 # exav is optional (profile: exav); configured so its tests run when it's up.
 EXAV_HOSTS=exav:3310
+# Room for exav's EXAV_MAX_SCAN_SECS=900 (deploy/env/exav.defaults): the socket
+# outlasts it, and the job limit covers DOWNLOAD_MAX_SECONDS (300) on top
+# (docs/deployment.md#time-limits).
+EXAV_TIMEOUT=930
+WORKER_SCAN_TIME_LIMIT=1260
 WORKER_BROKER_URL=redis://redis:6379/0
 
 # Enable the async result store in dev (1h TTL) so GET /api/v1.0/jobs/{job_id}

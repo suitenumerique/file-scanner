@@ -17,6 +17,10 @@ swapped without renaming configuration):
     WORKER_WATCH       path to watch for code changes and auto-reload
                        (e.g. "." in local dev; leave unset in production)
 
+On shutdown (SIGTERM), each process waits for its running jobs for
+WORKER_SCAN_TIME_LIMIT plus ``SHUTDOWN_MARGIN`` (``--worker-shutdown-timeout``),
+so a rollout lets a scan run to its limit and report it.
+
 Metrics (``WORKER_METRICS_*``, see ``worker_metrics.py``): before the CLI starts
 any process, this entrypoint points ``PROMETHEUS_MULTIPROC_DIR`` at a freshly
 wiped directory, so every worker process — and the exposition process that
@@ -30,6 +34,8 @@ import sys
 
 from dramatiq.cli import main, make_argument_parser
 
+from config import get_settings
+
 # First positional must be the broker module (it sets the global broker); the
 # rest are imported so their actors get registered.
 # ``worker_metrics:setup`` returns the shared broker (``broker.py``) with the
@@ -40,11 +46,20 @@ TASK_MODULES = ["tasks", "health"]
 # says. Not imported from health.py: that would build the broker in this
 # parent process.
 PING_QUEUE = f"ping.{socket.gethostname()}"
+# Seconds a job may still need past WORKER_SCAN_TIME_LIMIT: dramatiq interrupts
+# it at the limit, then the job reports the timeout (store + webhook enqueue).
+# The chart's terminationGracePeriodSeconds adds to this; keep them in step.
+SHUTDOWN_MARGIN = 60
 
 
 def consumed_queues() -> list[str]:
     """The queues this worker consumes (``WORKER_QUEUES``), healthcheck aside."""
     return os.getenv("WORKER_QUEUES", "webhooks scans").split()
+
+
+def shutdown_timeout_ms() -> int:
+    """How long a process waits for its running jobs on shutdown, in ms."""
+    return (get_settings().worker_scan_time_limit + SHUTDOWN_MARGIN) * 1000
 
 
 def build_argv():
@@ -56,6 +71,10 @@ def build_argv():
         os.getenv("WORKER_PROCESSES", "2"),
         "--threads",
         os.getenv("WORKER_THREADS", "8"),
+        # dramatiq's default (600 s) would cut a job running under a higher
+        # WORKER_SCAN_TIME_LIMIT short of its limit, unacknowledged.
+        "--worker-shutdown-timeout",
+        str(shutdown_timeout_ms()),
     ]
     watch = os.getenv("WORKER_WATCH")
     if watch:
@@ -85,7 +104,12 @@ def prepare_metrics_dir():
 if __name__ == "__main__":
     prepare_metrics_dir()
 
-    from scanner import validate_registry
+    import logging
+
+    from scanner import time_budget_warnings, validate_registry
 
     validate_registry()  # fail fast on an inconsistent category/scanner config
+    # Warn, don't fail: a budget past the limit only bites on slow jobs.
+    for warning in time_budget_warnings():
+        logging.getLogger("file-scanner").warning(warning)
     sys.exit(main(make_argument_parser().parse_args(build_argv())))
