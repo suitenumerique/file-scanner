@@ -1,6 +1,6 @@
 [project]
 name = "file-scanner"
-version = "0.5.0"
+version = "0.6.0"
 description = "REST file-scanning service (clamav / exav / jcop) for La Suite Numérique"
 readme = "README.md"
 license = "MIT"
