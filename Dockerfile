@@ -11,17 +11,17 @@
 # production image needs no writable data volume and runs as the distroless
 # `nonroot` user (uid 65532) with no entrypoint gymnastics.
 
-ARG PYTHON_VERSION=3.14.10
-ARG UV_VERSION=0.13.6
+ARG PYTHON_VERSION=3.14.11
+ARG UV_VERSION=0.13.16
 # The multi-arch index digest of that tag: move both together.
-ARG UV_DIGEST=sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0
+ARG UV_DIGEST=sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09
 
 # ---- uv binary: ARG expansion is allowed in FROM (unlike COPY --from) ----
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_DIGEST} AS uv-bin
 
 # ---- uv + managed Python ----
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS uv
-ENV MIN_UPDATE_DATE="2026-11-30"
+ENV MIN_UPDATE_DATE="2026-12-16"
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -78,7 +78,7 @@ CMD ["python", "-c", "import os, uvicorn; uvicorn.run('app:app', host='0.0.0.0',
 # cc-debian13 provides glibc + libstdc++ for the compiled wheels (pydantic-core,
 # uvloop, httptools); everything else is pure Python. Runs as `nonroot`.
 # Debug with: docker run --entrypoint=sh gcr.io/distroless/cc-debian13:debug-nonroot
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime-distroless-prod
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-distroless-prod
 WORKDIR /app
 COPY --from=python-stripped /opt/python /opt/python
 COPY --from=build /venv /venv

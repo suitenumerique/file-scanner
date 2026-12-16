@@ -8,6 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Security
+
+- 🔒(deps) Python 3.14.11 (CVE-2026-119170), through uv 0.13.16
+- 🔒(deps) refresh the base images for libssl3t64 3.5.10-1~deb13u1 and
+  libc6 2.41-12+deb13u6
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
