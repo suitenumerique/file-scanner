@@ -47,11 +47,13 @@ the chart owns.
 | `config.*` | see `values.yaml` | Non-secret env for both processes (ConfigMap). Empty strings are omitted. |
 | `secrets.*` / `secrets.existingSecret` | empty | Secret env. Use an existing Secret with the same keys in production. |
 | `clamav.enabled` | `true` | Bundled clamd. Set `false` and `config.CLAMAV_HOSTS` for an external pool. |
-| `clamav.conf.*` | 2200M | `StreamMaxLength` / `MaxFileSize` / `MaxScanSize` — must clear `MAX_URL_SIZE`, else big files are cut mid-stream or skipped and reported clean. |
+| `clamav.conf.*` | 2200M | `StreamMaxLength` / `MaxFileSize` / `MaxScanSize` — must clear `MAX_URL_SIZE`, else big files are cut mid-stream or skipped and reported clean. `AlertExceedsMax: "yes"` makes a scan that hits a limit `partial`, not clean; keep it. |
 | `clamav.persistence` | 2Gi PVC | Signature database; `Recreate` strategy because RWO. |
 | `exav.enabled` | `false` | Bundled [exav](https://exav.org) as a second engine; add `exav` to `config.DEFAULT_SCANNERS` (with `config.ADVISORY_SCANNERS=clamav` to let it decide past clamav's 2 GiB ceiling). |
 | `exav.dbUrl` | `""` | The prebuilt `.exavdb` the daemon pulls over HTTPS and polls (`exav.dbUrlAllowHttp=true` for an isolated plain-HTTP mirror). Enabling exav requires this or `exav.dbUrlSecret`, which holds the URL in a Secret when it carries credentials. |
 | `redis.enabled` | `true` | Bundled, non-persistent broker. `false` ⇒ set `secrets.WORKER_BROKER_URL`. |
+| `redis.auth.password` / `redis.auth.existingSecret` | empty | Password of the bundled redis. Empty: generated into the `<release>-redis` Secret and kept on upgrade. A render without cluster access (`helm template`, Argo CD) makes a new one each time: set one of the two. The password goes into the broker URL: use only `A-Z a-z 0-9 . _ ~ -`, also in an existing Secret. |
+| `networkPolicy.enabled` | `true` | Only the app and worker pods reach the bundled redis, clamd and exav. Needs a CNI that enforces NetworkPolicy. Add other clients (a second release split by `worker.queues`) in `networkPolicy.extraIngressFrom`. |
 | `worker.queues` | `webhooks scans` | Run a second release with `scans` / `webhooks` split to keep callbacks prompt under a backlog. |
 | `worker.terminationGracePeriodSeconds` | `config.WORKER_SCAN_TIME_LIMIT` + 90 | Pod shutdown grace (s); must cover the worker's own shutdown wait, `WORKER_SCAN_TIME_LIMIT` + 60 s. |
 | `worker.downloadSizeLimit` | 8Gi | emptyDir for async downloads: ≥ `MAX_URL_SIZE` × concurrent scans. |

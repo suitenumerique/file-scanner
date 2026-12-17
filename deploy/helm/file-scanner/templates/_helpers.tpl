@@ -55,6 +55,27 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* The Secret and key holding the bundled redis password. */}}
+{{- define "file-scanner.redisSecretName" -}}
+{{- .Values.redis.auth.existingSecret | default (printf "%s-redis" (include "file-scanner.fullname" .)) -}}
+{{- end -}}
+
+{{- define "file-scanner.redisSecretKey" -}}
+{{- if .Values.redis.auth.existingSecret -}}
+{{- required "redis.auth.existingSecretKey must name the key of redis.auth.existingSecret" .Values.redis.auth.existingSecretKey -}}
+{{- else -}}
+redis-password
+{{- end -}}
+{{- end -}}
+
+{{- define "file-scanner.redisPasswordEnv" -}}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "file-scanner.redisSecretName" . }}
+      key: {{ include "file-scanner.redisSecretKey" . }}
+{{- end -}}
+
 {{/* clamd address the app and worker talk to. */}}
 {{- define "file-scanner.clamavHosts" -}}
 {{- if .Values.config.CLAMAV_HOSTS -}}
@@ -84,8 +105,10 @@ app.kubernetes.io/component: {{ .component }}
   value: {{ . | quote }}
 {{- end }}
 {{- if .Values.redis.enabled }}
+{{ include "file-scanner.redisPasswordEnv" . }}
+{{- /* Kubernetes expands $(REDIS_PASSWORD), defined above. */}}
 - name: WORKER_BROKER_URL
-  value: {{ printf "redis://%s-redis:6379/0" (include "file-scanner.fullname" .) | quote }}
+  value: {{ printf "redis://:$(REDIS_PASSWORD)@%s-redis:6379/0" (include "file-scanner.fullname" .) | quote }}
 {{- end }}
 {{- range .Values.extraEnv }}
 - {{ toYaml . | nindent 2 | trim }}

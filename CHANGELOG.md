@@ -8,8 +8,43 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- ⬆️(exav) move to exav 0.0.3 in the compose file and the chart; rebuild
+  the prebuilt database with 0.0.3 before the upgrade
+- 🔒(helm) the bundled redis requires a password: set `redis.auth.password`
+  or `redis.auth.existingSecret`, or let the chart generate one (kept on
+  upgrade only when Helm can read the cluster)
+- 🔒(helm) `networkPolicy.enabled` defaults to `true`: only the app and
+  worker pods reach the bundled redis, clamd and exav; add other clients in
+  `networkPolicy.extraIngressFrom`
+- 🔒(api) `POST /api/vX.0/scan` reads the upload only once the token is
+  verified
+
+### Fixed
+
+- 🔒(worker) a download that ends on a 3xx (no `Location`, a 304) is a
+  `download_failed` error; its body was scanned as the file
+- 🐛(worker) a webhook reply 3xx without `Location`, or 304, is a failed
+  delivery and is retried
+- 🐛(helm) `config.MAX_URL_SIZE` defaults to 2147483645: the app refused to
+  start with 2147483648 while clamav decides
+- 🔒(helm) clamd reports a scan it stops at a limit (`AlertExceedsMax`) as
+  `partial`, instead of answering OK and the file being reported clean;
+  `MaxScanTime` is 280 s, under `CLAMAV_TIMEOUT`, in the chart and the
+  compose file
+
 ### Security
 
+- 🔒(api) refuse a request body over its budget while it arrives, also when
+  chunked: `MAX_UPLOAD_SIZE` + 64 KiB on the sync upload, 64 KiB elsewhere
+- 🔒(worker) leave the webhook reply body unread, and never read a 3xx body
+  on a download or a webhook (requests read it in full)
+- 🔒(worker) keep the source and webhook URLs out of the logs and the stored
+  errors, and the task arguments (decryption key included) out of the
+  dramatiq logs, DEBUG included; the client filename is logged quoted;
+  the `error` text of a `download_failed` result changes (e.g.
+  `download_failed: HTTP 403`)
 - filelock 4.3.3, dev only through the pip-audit cache (30 CVEs fixed in
   4.2.12 and 4.3.0)
 

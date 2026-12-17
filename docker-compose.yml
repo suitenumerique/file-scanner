@@ -69,15 +69,15 @@ services:
     # clamd's caps follow MAX_URL_SIZE (see the top of this file); a bare
     # number is bytes to clamd.conf, which the image builds from
     # CLAMD_CONF_<Option>. The limits are inclusive: a file of exactly
-    # MAX_URL_SIZE streams and scans. MaxScanTime (ms, default 120 s) is
-    # raised for a file that size, and AlertExceedsMax makes clamd report
+    # MAX_URL_SIZE streams and scans. MaxScanTime (ms, default 120 s) stays
+    # below CLAMAV_TIMEOUT (300 s), and AlertExceedsMax makes clamd report
     # any limit it hits instead of answering OK on a partial scan; the
     # backend maps that report to a partial verdict.
     environment:
       CLAMD_CONF_StreamMaxLength: *max_url_size
       CLAMD_CONF_MaxFileSize: *max_url_size
       CLAMD_CONF_MaxScanSize: *max_url_size
-      CLAMD_CONF_MaxScanTime: "900000"
+      CLAMD_CONF_MaxScanTime: "280000"
       CLAMD_CONF_AlertExceedsMax: "yes"
     volumes:
       - clamav_data:/var/lib/clamav
@@ -100,7 +100,7 @@ services:
   # then `make test` runs the exav-marked tests (otherwise they skip).
   exav:
     profiles: ["exav"]
-    image: ghcr.io/sylvinus/exav:0.0.2
+    image: ghcr.io/sylvinus/exav:0.0.3
     depends_on:
       clamav:
         condition: service_healthy
