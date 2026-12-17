@@ -44,6 +44,24 @@ def test_metrics_label_api_client(auth_client, clamav_cd):
     assert 'api_client="dev-issuer"' in r.text
 
 
+def test_scan_log_quotes_the_filename(auth_client, clamav_cd, caplog):
+    # The filename comes from the client: a newline in it must not add a log line.
+    clamav_cd.instream.return_value = {"stream": ("OK", None)}
+    # A backslash before a newline in a quoted filename keeps the newline.
+    body = (
+        b'--b\r\nContent-Disposition: form-data; name="file"; '
+        b'filename="a\\\nFAKE line"\r\n\r\ndata\r\n--b--\r\n'
+    )
+    with caplog.at_level("INFO", logger="file-scanner"):
+        r = auth_client.post(
+            SCAN_URL,
+            content=body,
+            headers={"Content-Type": "multipart/form-data; boundary=b"},
+        )
+    assert r.status_code == 200
+    assert "\nFAKE line" not in caplog.text
+
+
 # --- health ---
 
 
