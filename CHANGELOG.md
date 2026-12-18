@@ -8,6 +8,11 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Security
+
+- filelock 4.3.3, dev only through the pip-audit cache (30 CVEs fixed in
+  4.2.12 and 4.3.0)
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
