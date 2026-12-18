@@ -38,7 +38,7 @@ spec:
       annotations:
         # The password is read at start: a new one must restart redis and its
         # clients together.
-        checksum/redis-secret: {{ include (print $.Template.BasePath "/redis-secret.yaml") . | sha256sum }}
+        checksum/redis-secret: {{ include "file-scanner.redisChecksum" . }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:

@@ -8,6 +8,8 @@ arbitrary data before it checks the token or the size.
 
 import json
 
+# The function Starlette's router uses, so the limit follows the same path.
+from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException
 
 
@@ -38,7 +40,8 @@ class BodySizeLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = self.limit_for(scope["path"])
+        # The path the routes match: without the root_path of a proxy prefix.
+        limit = self.limit_for(get_route_path(scope))
         declared = _content_length(scope)
         received = 0
         response_started = False

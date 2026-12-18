@@ -132,12 +132,20 @@ lint-helm: ## lint the Helm chart, render it in the shapes we ship, check the wi
 		echo "$$out" | grep -q 'value: "redis://:$$(REDIS_PASSWORD)@ci-file-scanner-redis:6379/0"' && \
 		echo "$$out" | grep -q 'requirepass $$REDIS_PASSWORD' && \
 		echo "$$out" | grep -q '^  redis-password: ' && \
+		test "$$(echo "$$out" | grep 'checksum/redis-secret' | sort -u | wc -l)" -eq 1 && \
 		echo "$$out" | grep -q 'name: CLAMD_CONF_AlertExceedsMax' && \
 		echo "$$out" | grep -q '^kind: NetworkPolicy' || { echo "bundled-service wiring broken"; exit 1; }
+	@out=$$($(HELM) template ci $(HELM_CHART_ARG) --show-only templates/networkpolicy.yaml \
+		--set exav.enabled=true --set exav.dbUrl=https://example.org/exav.exavdb --set exav.port=3311); \
+		echo "$$out" | grep -q 'port: clamd' && \
+		! echo "$$out" | grep -q 'port: 3311' || { echo "the exav policy allows the Service port, not the pod port"; exit 1; }
 	@! $(HELM) template ci $(HELM_CHART_ARG) --show-only templates/secret.yaml > /dev/null 2>&1 || \
 		{ echo "the chart Secret is rendered with no inline value"; exit 1; }
 	@! $(HELM) template ci $(HELM_CHART_ARG) --set redis.auth.password='a b' > /dev/null 2>&1 || \
 		{ echo "an unsafe redis password is accepted"; exit 1; }
+	@a=$$($(HELM) template ci $(HELM_CHART_ARG) --set redis.auth.password=ci | grep 'checksum/redis-secret' | sort -u); \
+		b=$$($(HELM) template ci $(HELM_CHART_ARG) --set redis.auth.password=ci --set image.tag=next | grep 'checksum/redis-secret' | sort -u); \
+		test -n "$$a" && test "$$a" = "$$b" || { echo "a new release restarts redis"; exit 1; }
 	@out=$$($(HELM) template ci $(HELM_CHART_ARG) --set redis.auth.existingSecret=mine); \
 		echo "$$out" | grep -q 'name: mine$$' && \
 		! echo "$$out" | grep -q '^  redis-password: ' || { echo "redis.auth.existingSecret not wired"; exit 1; }

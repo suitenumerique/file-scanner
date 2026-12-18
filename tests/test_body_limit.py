@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import jwt_auth
 from app import JSON_MAX_BODY_SIZE, UPLOAD_ENVELOPE_SIZE, _body_limit, app, settings
+from body_limit import BodySizeLimitMiddleware
 
 SCAN_URL = "/api/v2.0/scan"
 ASYNC_URL = "/api/v2.0/scan-async"
@@ -147,6 +148,29 @@ def test_chunked_upload_is_cut_at_the_budget(private_key):
     assert read <= _body_limit(SCAN_URL) + CHUNK
 
 
+def test_budget_uses_the_route_path():
+    # Behind a proxy prefix, scope["path"] holds the root_path too. The budget
+    # must follow the path the routes match.
+    seen = []
+
+    async def inner(scope, receive, send):
+        await receive()
+
+    middleware = BodySizeLimitMiddleware(inner, lambda path: seen.append(path) or 1)
+    scope = {
+        "type": "http",
+        "root_path": "/scanner",
+        "path": "/scanner/api/v2.0/scan",
+        "headers": [],
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    asyncio.run(middleware(scope, receive, None))
+    assert seen == ["/api/v2.0/scan"]
+
+
 def test_async_json_declared_too_large_is_refused_unread():
     headers = {
         "Content-Type": "application/json",
@@ -222,8 +246,6 @@ def test_invalid_content_length_counts_the_bytes():
 
 def test_413_outside_fastapi():
     # An ASGI app with no exception handler: the middleware answers itself.
-    from body_limit import BodySizeLimitMiddleware
-
     async def raw_app(scope, receive, send):
         while (await receive()).get("more_body"):
             pass

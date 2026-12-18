@@ -55,7 +55,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       ports:
-        - port: 3310
+        - port: clamd
           protocol: TCP
 {{- end }}
 {{- if .Values.exav.enabled }}
@@ -83,7 +83,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       ports:
-        - port: {{ .Values.exav.port }}
+        # The pod port: exav.port is the Service port only.
+        - port: clamd
           protocol: TCP
 {{- end }}
 {{- end }}

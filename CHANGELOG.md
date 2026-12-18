@@ -14,7 +14,9 @@ and this project adheres to
   the prebuilt database with 0.0.3 before the upgrade
 - 🔒(helm) the bundled redis requires a password: set `redis.auth.password`
   or `redis.auth.existingSecret`, or let the chart generate one (kept on
-  upgrade only when Helm can read the cluster)
+  upgrade only when Helm can read the cluster). The upgrade restarts the
+  bundled redis, which keeps no data: let the queue drain first, and expect
+  the stored results of `GET /api/vX.0/jobs/{job_id}` to be lost
 - 🔒(helm) `networkPolicy.enabled` defaults to `true`: only the app and
   worker pods reach the bundled redis, clamd and exav; add other clients in
   `networkPolicy.extraIngressFrom`
@@ -42,7 +44,8 @@ and this project adheres to
   on a download or a webhook (requests read it in full)
 - 🔒(worker) keep the source and webhook URLs out of the logs and the stored
   errors, and the task arguments (decryption key included) out of the
-  dramatiq logs, DEBUG included; the client filename is logged quoted;
+  dramatiq logs, DEBUG included; urllib3 logs only the host of a URL; the client
+  filename is logged quoted;
   the `error` text of a `download_failed` result changes (e.g.
   `download_failed: HTTP 403`)
 - filelock 4.3.3, dev only through the pip-audit cache (30 CVEs fixed in

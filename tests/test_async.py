@@ -118,6 +118,59 @@ def test_dramatiq_logs_hide_message_arguments(caplog, logger_name):
     assert "SECRET" not in caplog.text
 
 
+URL = "https://user:pw@bucket:8443/f/SECRETPATH?X-Amz-Signature=SECRET"
+
+
+@pytest.mark.parametrize(
+    "logger_name, message, args, shown",
+    # The urllib3 log lines that carry the request URL (urllib3 2.x).
+    [
+        (
+            "urllib3.connection",
+            "Failed to parse headers (url=%s): %s",
+            (URL, "x"),
+            "url=https://bucket:8443/<hidden>",
+        ),
+        (
+            # The request target only: host and port are separate arguments.
+            "urllib3.connectionpool",
+            '%s://%s:%s "%s %s %s" %s %s',
+            (
+                "https",
+                "bucket",
+                443,
+                "GET",
+                "/f/SECRETPATH?sig=SECRET",
+                "HTTP/1.1",
+                200,
+                0,
+            ),
+            'https://bucket:443 "GET /<hidden> HTTP/1.1" 200 0',
+        ),
+        (
+            "urllib3.poolmanager",
+            "Redirecting %s -> %s",
+            (URL, URL),
+            "https://bucket:8443/<hidden> -> https://bucket:8443/<hidden>",
+        ),
+        (
+            "urllib3.util.retry",
+            "Incremented Retry for (url='%s'): %r",
+            (URL, 1),
+            "url='https://bucket:8443/<hidden>'",
+        ),
+    ],
+)
+def test_urllib3_logs_keep_only_the_host(caplog, logger_name, message, args, shown):
+    # Host, port, method and status stay for the debugging; the path, the
+    # query and the credentials can give access.
+    with caplog.at_level("DEBUG", logger=logger_name):
+        logging.getLogger(logger_name).warning(message, *args)
+    assert shown in caplog.text
+    for secret in ("SECRET", "pw@", "user:"):
+        assert secret not in caplog.text
+
+
 @pytest.mark.parametrize("actor", [scan_task, tasks.deliver_webhook])
 def test_actor_debug_log_hides_arguments(caplog, actor):
     # dramatiq logs every call of an actor with its arguments at DEBUG.

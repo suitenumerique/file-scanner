@@ -4,6 +4,7 @@ import logging
 import os
 import timeit
 import uuid
+from urllib.parse import urlsplit
 
 import requests as http_requests
 from dramatiq.middleware import CurrentMessage, TimeLimitExceeded
@@ -28,6 +29,46 @@ os.makedirs(settings.download_dir, exist_ok=True)
 # One SSRF-protected HTTP client for both the download and the webhook: it pins
 # the resolved IP (no DNS-rebinding window) and re-validates every redirect hop.
 _session = SSRFSafeSession()
+
+
+def _url_for_log(text: str) -> str:
+    """Keep only the scheme, host and port of a URL, and hide a request target.
+
+    A presigned query, a webhook token or credentials can sit in any part but
+    the host. The job id in our own logs identifies the file.
+    """
+    if text.startswith("/"):
+        return "/<hidden>"
+    try:
+        parts = urlsplit(text)
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "<hidden>"
+    if parts.scheme and parts.hostname:
+        return f"{parts.scheme}://{parts.hostname}{port}/<hidden>"
+    return text
+
+
+class _HideUrlTarget(logging.Filter):
+    """Hide the path and query of the URLs urllib3 logs: at DEBUG for each
+    request, and at WARNING when a server sends malformed headers."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _url_for_log(arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
+
+
+for _name in (
+    "urllib3.connection",
+    "urllib3.connectionpool",
+    "urllib3.poolmanager",
+    "urllib3.util.retry",
+):
+    logging.getLogger(_name).addFilter(_HideUrlTarget())
 
 # Retry budget for transient failures (matches the actor's max_retries below).
 MAX_RETRIES = 2
