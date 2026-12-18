@@ -1,6 +1,7 @@
 import hmac
 import io
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -8,22 +9,24 @@ from typing import Annotated
 from fastapi import (
     Depends,
     FastAPI,
-    File,
     HTTPException,
     Query,
     Request,
     Response,
-    UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from pydantic import BaseModel, Field, HttpUrl, field_validator
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
 
 import encryption
 import jwt_auth
 import metrics
 import results
 import wire
+from body_limit import BodySizeLimitMiddleware, BodyTooLarge
 from config import get_settings
 from scanner import (
     assert_size_cap_decidable,
@@ -78,9 +81,19 @@ if not jwt_auth.enabled_incoming():
 # Async endpoint carries a small JSON metadata payload (url, filename,
 # webhook_url, encryption, metadata). A 64 KiB ceiling is comfortable
 # headroom while capping the memory an unauthenticated caller can force us
-# to buffer before the JWT is even parsed. The sync endpoint (file bytes)
-# has its own ``MAX_UPLOAD_SIZE`` guard and skips this check.
+# to buffer before the JWT is even parsed. It is also the body budget of
+# every route but the sync upload (see _body_limit).
 JSON_MAX_BODY_SIZE = 64 * 1024
+# Room for the multipart boundaries and part headers around the uploaded file.
+UPLOAD_ENVELOPE_SIZE = 64 * 1024
+_UPLOAD_PATH = re.compile(r"/api/v\d+\.\d+/scan/?")
+
+
+def _body_limit(path: str) -> int:
+    """The most bytes a request body to ``path`` may hold."""
+    if _UPLOAD_PATH.fullmatch(path):
+        return settings.max_upload_size + UPLOAD_ENVELOPE_SIZE
+    return JSON_MAX_BODY_SIZE
 
 
 async def _authenticate(request: Request, *, bind_body: bool) -> str:
@@ -264,6 +277,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="File Scanner", version=__version__, lifespan=lifespan)
+app.add_middleware(BodySizeLimitMiddleware, limit_for=_body_limit)
 app.add_middleware(metrics.HTTPMetricsMiddleware)
 
 
@@ -345,11 +359,28 @@ def healthcheck():
     return PlainTextResponse("Service Unavailable", status_code=503)
 
 
-@app.post("/api/v2.0/scan")
-@app.post("/api/v1.0/scan")
-def scan(
+# The file is not a parameter: FastAPI reads a File parameter, the whole
+# upload, before it runs any dependency, so before the token is checked.
+_UPLOAD_OPENAPI = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {"file": {"type": "string", "format": "binary"}},
+                }
+            }
+        },
+    }
+}
+
+
+@app.post("/api/v2.0/scan", openapi_extra=_UPLOAD_OPENAPI)
+@app.post("/api/v1.0/scan", openapi_extra=_UPLOAD_OPENAPI)
+async def scan(
     request: Request,
-    file: UploadFile = File(...),
     username: str = Depends(auth_sync),
     categories: Annotated[
         str | None,
@@ -363,10 +394,38 @@ def scan(
         Query(description="Comma-separated scanner names; unions with categories."),
     ] = None,
 ):
-    """Scan an uploaded file; returns the per-category verdicts + a per-scanner
-    report, in the shape the requested API version speaks (see :mod:`wire`)."""
+    """Scan an uploaded file (multipart part ``file``); returns the per-category
+    verdicts + a per-scanner report, in the shape the requested API version
+    speaks (see :mod:`wire`)."""
     names = _resolve(_split(categories), _split(scanners))
+    form = await _read_upload_form(request)
+    try:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise RequestValidationError(_MISSING_FILE)
+        return await run_in_threadpool(_scan_upload, request, file, names, username)
+    finally:
+        await form.close()
 
+
+# The error FastAPI gave for a missing File parameter, so clients see no change.
+_MISSING_FILE = [
+    {"type": "missing", "loc": ("body", "file"), "msg": "Field required", "input": None}
+]
+
+
+async def _read_upload_form(request: Request):
+    """Read the multipart body with the errors FastAPI gave for a File parameter."""
+    try:
+        return await request.form()
+    except BodyTooLarge as exc:
+        raise HTTPException(413, detail="File Too Large") from exc
+    except ValueError as exc:
+        # python-multipart raises a ValueError on a malformed part.
+        raise HTTPException(400, detail="There was an error parsing the body") from exc
+
+
+def _scan_upload(request: Request, file: UploadFile, names: list[str], username: str):
     file.file.seek(0, 2)
     size = file.file.tell()
     file.file.seek(0)
@@ -380,7 +439,7 @@ def scan(
     # Read once (bounded by max_upload_size) so each scanner gets its own handle
     # and they can run in parallel.
     data = file.file.read()
-    logger.info(f"Scanning {file.filename} for {username} with {names}")
+    logger.info(f"Scanning {file.filename!r} for {username} with {names}")
     metrics.FILE_SIZE.labels(metrics.SYNC, username).observe(len(data))
     report = run_scanners(names, lambda: io.BytesIO(data), api_client=username)
     if report.all_errored:
@@ -452,8 +511,9 @@ def scan_async(
         },
     )
 
+    # The host only: the path and query of a presigned URL give access to the file.
     logger.info(
-        f"Async scan job {job_id} created by {username} for {url_str} "
+        f"Async scan job {job_id} created by {username} for host {body.url.host} "
         f"(encrypted={body.encryption is not None})"
     )
     return {"job_id": job_id, "status": "pending"}

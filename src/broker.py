@@ -59,6 +59,25 @@ def _make_result_backend():
     )
 
 
+def _message_str(message: dramatiq.Message) -> str:
+    return f"{message.actor_name}[{message.message_id}]"
+
+
+# dramatiq logs a message with %s in many places, under per-queue logger names
+# (ConsumerThread(<queue>)), and its __str__ writes every argument: the source
+# URL, the decryption key, the webhook URL. MessageProxy delegates to it.
+dramatiq.Message.__str__ = _message_str
+
+
+class _HideActorArgs(logging.Filter):
+    """Hide the arguments in the ``Received args`` line of an actor (DEBUG)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.msg == "Received args=%r kwargs=%r.":
+            record.args = ("<hidden>", "<hidden>")
+        return True
+
+
 # Built once, at import. Task modules import this module (directly or via
 # ``register_task``) before declaring actors, so every actor binds to this
 # broker; ``worker.py`` hands the dramatiq CLI ``broker`` as the broker module.
@@ -85,6 +104,8 @@ def register_task(fn=None, *, queue="default", **options):
     """
 
     def decorator(func):
-        return dramatiq.actor(func, queue_name=queue, **options)
+        actor = dramatiq.actor(func, queue_name=queue, **options)
+        actor.logger.addFilter(_HideActorArgs())
+        return actor
 
     return decorator(fn) if fn is not None else decorator

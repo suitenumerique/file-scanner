@@ -4,6 +4,7 @@ import logging
 import os
 import timeit
 import uuid
+from urllib.parse import urlsplit
 
 import requests as http_requests
 from dramatiq.middleware import CurrentMessage, TimeLimitExceeded
@@ -29,8 +30,82 @@ os.makedirs(settings.download_dir, exist_ok=True)
 # the resolved IP (no DNS-rebinding window) and re-validates every redirect hop.
 _session = SSRFSafeSession()
 
+
+def _url_for_log(text: str) -> str:
+    """Keep only the scheme, host and port of a URL, and hide a request target.
+
+    A presigned query, a webhook token or credentials can sit in any part but
+    the host. The job id in our own logs identifies the file.
+    """
+    if text.startswith("/"):
+        return "/<hidden>"
+    try:
+        parts = urlsplit(text)
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "<hidden>"
+    if parts.scheme and parts.hostname:
+        return f"{parts.scheme}://{parts.hostname}{port}/<hidden>"
+    return text
+
+
+class _HideUrlTarget(logging.Filter):
+    """Hide the path and query of the URLs urllib3 logs: at DEBUG for each
+    request, and at WARNING when a server sends malformed headers."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _url_for_log(arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
+
+
+for _name in (
+    "urllib3.connection",
+    "urllib3.connectionpool",
+    "urllib3.poolmanager",
+    "urllib3.util.retry",
+):
+    logging.getLogger(_name).addFilter(_HideUrlTarget())
+
 # Retry budget for transient failures (matches the actor's max_retries below).
 MAX_RETRIES = 2
+
+
+class WebhookDeliveryError(http_requests.RequestException):
+    """A failed webhook attempt, retried by dramatiq. Its message never holds
+    the webhook URL."""
+
+
+def describe_request_error(exc: http_requests.RequestException) -> str:
+    """A short description of a failed request, without the URL: requests puts
+    the full URL, query included, in most of its messages, and a presigned
+    query gives access to the file."""
+    response = exc.response
+    if response is not None:
+        if response.is_redirect:
+            return f"HTTP {response.status_code} redirect, not followed"
+        return f"HTTP {response.status_code}"
+    if isinstance(exc, http_requests.Timeout):
+        return "timed out"
+    if isinstance(exc, http_requests.exceptions.SSLError):
+        return "TLS error"
+    if isinstance(exc, http_requests.ConnectionError):
+        return "connection failed"
+    return type(exc).__name__
+
+
+def _raise_unless_2xx(response: http_requests.Response) -> None:
+    """Close ``response`` and raise ``HTTPError`` unless its status is 2xx.
+
+    A 3xx left after the redirects (no Location, a 304) fails too:
+    ``raise_for_status`` accepts it.
+    """
+    if not 200 <= response.status_code < 300:
+        response.close()
+        raise http_requests.HTTPError(response=response)
 
 
 def _retries_exhausted() -> bool:
@@ -98,19 +173,18 @@ def deliver_webhook(webhook_url, payload):
         # Do NOT follow redirects: the signed token binds this exact webhook_url,
         # and a callback endpoint has no business redirecting. A 3xx is a failed
         # delivery (the receiver must accept with a 2xx), surfaced for retry.
+        # Only the status counts: stream=True and close() leave the body
+        # unread, so a receiver cannot make the worker hold a huge reply.
         resp = _session.post(
             webhook_url,
             timeout=settings.webhook_timeout,
             data=body,
             headers=headers,
             allow_redirects=False,
+            stream=True,
         )
-        if resp.is_redirect:
-            raise http_requests.HTTPError(
-                f"webhook returned redirect {resp.status_code} to "
-                f"{resp.headers.get('Location')!r}; not followed"
-            )
-        resp.raise_for_status()
+        _raise_unless_2xx(resp)
+        resp.close()
     except SSRFValidationError as exc:
         metrics.WEBHOOKS.labels("blocked").inc()
         logger.error(f"Webhook host rejected for job {job}: {exc}")
@@ -118,10 +192,13 @@ def deliver_webhook(webhook_url, payload):
     except http_requests.RequestException as exc:
         # Re-raise so dramatiq retries (back-off) and dead-letters if it never
         # lands; the caller's own reaper remains the last-resort safety net.
+        # The new exception keeps the URL out of the log and of the stored
+        # traceback.
         outcome = "gave_up" if _webhook_attempts_exhausted() else "retry"
         metrics.WEBHOOKS.labels(outcome).inc()
-        logger.warning(f"Webhook delivery failed for job {job}: {exc}")
-        raise
+        reason = describe_request_error(exc)
+        logger.warning(f"Webhook delivery failed for job {job}: {reason}")
+        raise WebhookDeliveryError(reason) from None
     finally:
         metrics.WEBHOOK_DURATION.observe(timeit.default_timer() - start)
     metrics.WEBHOOKS.labels("ok").inc()
@@ -451,7 +528,7 @@ def _run_scan_job(
             settings.download_dir, str(uuid.uuid4())
         )
         response = _session.get(url, timeout=settings.url_download_timeout, stream=True)
-        response.raise_for_status()
+        _raise_unless_2xx(response)
 
         # Size guard, defence in depth: trust the Content-Length header for a
         # cheap up-front reject, then also cap the bytes actually written — a
@@ -536,12 +613,9 @@ def _run_scan_job(
         # Download failures report at once: the URL is frozen in the task args,
         # so a stale/expired presigned URL wouldn't recover on retry.
         metrics.DOWNLOADS.labels("http_error", api_client).inc()
-        logger.error(f"Job {job_id} download failed: {exc}")
-        _set_error(
-            result,
-            "transient",
-            f"download_failed: {exc}",
-        )
+        reason = describe_request_error(exc)
+        logger.error(f"Job {job_id} download failed: {reason}")
+        _set_error(result, "transient", f"download_failed: {reason}")
         return
 
     except Exception as exc:

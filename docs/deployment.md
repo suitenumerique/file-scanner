@@ -340,7 +340,7 @@ check, which only passes once the database is loaded. Give it a writable
   keeps (read-only from its volume); `deploy/env/exav.defaults` says how to
   point it at a prebuilt database instead.
 - **Anything else**: the daemon alone,
-  `docker run -d -p 3310:3310 -v exav:/var/lib/exav -e EXAV_DB_URL=… ghcr.io/sylvinus/exav:0.0.2`,
+  `docker run -d -p 3310:3310 -v exav:/var/lib/exav -e EXAV_DB_URL=… ghcr.io/sylvinus/exav:0.0.3`,
   then `EXAV_HOSTS=<host>:3310` on the app and worker.
 
 ### 4. Check
@@ -463,7 +463,7 @@ a bare number being bytes:
 CLAMD_CONF_StreamMaxLength=2147483645
 CLAMD_CONF_MaxFileSize=2147483645
 CLAMD_CONF_MaxScanSize=2147483645
-CLAMD_CONF_MaxScanTime=900000      # ms; a 2 GiB file takes minutes
+CLAMD_CONF_MaxScanTime=280000      # ms; below CLAMAV_TIMEOUT (300 s)
 CLAMD_CONF_AlertExceedsMax=yes
 ```
 

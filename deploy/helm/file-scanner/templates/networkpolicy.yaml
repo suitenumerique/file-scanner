@@ -1,6 +1,6 @@
-{{- /* The bundled redis has no password and clamd/exav no auth at all: only
-   the app and worker pods of this release may reach them. Needs a CNI that
-   enforces NetworkPolicy. */}}
+{{- /* clamd and exav have no auth at all, and redis has only a password: only
+   the app and worker pods of this release, and extraIngressFrom, may reach
+   them. Needs a CNI that enforces NetworkPolicy. */}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $callers := list "app" "worker" }}
 {{- if .Values.redis.enabled }}
@@ -22,6 +22,9 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "file-scanner.selectorLabels" (dict "root" $ "component" .) | nindent 14 }}
+        {{- end }}
+        {{- with $.Values.networkPolicy.extraIngressFrom }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       ports:
         - port: 6379
@@ -48,8 +51,11 @@ spec:
             matchLabels:
               {{- include "file-scanner.selectorLabels" (dict "root" $ "component" .) | nindent 14 }}
         {{- end }}
+        {{- with $.Values.networkPolicy.extraIngressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
-        - port: 3310
+        - port: clamd
           protocol: TCP
 {{- end }}
 {{- if .Values.exav.enabled }}
@@ -73,8 +79,12 @@ spec:
             matchLabels:
               {{- include "file-scanner.selectorLabels" (dict "root" $ "component" .) | nindent 14 }}
         {{- end }}
+        {{- with $.Values.networkPolicy.extraIngressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
-        - port: {{ .Values.exav.port }}
+        # The pod port: exav.port is the Service port only.
+        - port: clamd
           protocol: TCP
 {{- end }}
 {{- end }}

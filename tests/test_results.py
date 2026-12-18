@@ -104,7 +104,7 @@ def test_poll_pending_then_done(auth_client, clamav, store_on):
 
     cd = mock.MagicMock()
     cd.instream.return_value = {"stream": ("OK", None)}
-    response = mock.MagicMock()
+    response = mock.MagicMock(status_code=200)
     response.headers = {}
     response.iter_content.return_value = [b"data"]
     with (

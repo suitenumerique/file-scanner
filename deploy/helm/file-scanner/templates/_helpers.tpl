@@ -55,6 +55,65 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end -}}
 
+{{/* The Secret and key holding the bundled redis password. */}}
+{{- define "file-scanner.redisSecretName" -}}
+{{- .Values.redis.auth.existingSecret | default (printf "%s-redis" (include "file-scanner.fullname" .)) -}}
+{{- end -}}
+
+{{- define "file-scanner.redisSecretKey" -}}
+{{- if .Values.redis.auth.existingSecret -}}
+{{- required "redis.auth.existingSecretKey must name the key of redis.auth.existingSecret" .Values.redis.auth.existingSecretKey -}}
+{{- else -}}
+redis-password
+{{- end -}}
+{{- end -}}
+
+{{/* The password of the generated redis Secret, resolved once per render:
+   the Secret and the checksum/redis-secret annotations include it several
+   times, and each randAlphaNum call gives a new value. */}}
+{{- define "file-scanner.redisPassword" -}}
+{{- $auth := .Values.redis.auth -}}
+{{- if not (hasKey $auth "resolvedPassword") -}}
+{{- $value := $auth.password -}}
+{{- if $value -}}
+{{- if not (regexMatch "^[A-Za-z0-9._~-]+$" $value) -}}
+{{- fail "redis.auth.password: use letters, digits and ._~- only" -}}
+{{- end -}}
+{{- else -}}
+{{- $key := include "file-scanner.redisSecretKey" . -}}
+{{- $current := lookup "v1" "Secret" .Release.Namespace (include "file-scanner.redisSecretName" .) -}}
+{{- if and $current (hasKey (default dict $current.data) $key) -}}
+{{- $value = index $current.data $key | b64dec -}}
+{{- else -}}
+{{- $value = randAlphaNum 32 -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $auth "resolvedPassword" $value -}}
+{{- end -}}
+{{- $auth.resolvedPassword -}}
+{{- end -}}
+
+{{/* Changes only with the password: the Secret manifest also holds labels
+   that change at each release, and a redis restart drops the queue. With an
+   existing Secret, the chart cannot see the password. */}}
+{{- define "file-scanner.redisChecksum" -}}
+{{- if not .Values.redis.enabled -}}
+{{- "no bundled redis" | sha256sum -}}
+{{- else if .Values.redis.auth.existingSecret -}}
+{{- printf "%s/%s" (include "file-scanner.redisSecretName" .) (include "file-scanner.redisSecretKey" .) | sha256sum -}}
+{{- else -}}
+{{- include "file-scanner.redisPassword" . | sha256sum -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "file-scanner.redisPasswordEnv" -}}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "file-scanner.redisSecretName" . }}
+      key: {{ include "file-scanner.redisSecretKey" . }}
+{{- end -}}
+
 {{/* clamd address the app and worker talk to. */}}
 {{- define "file-scanner.clamavHosts" -}}
 {{- if .Values.config.CLAMAV_HOSTS -}}
@@ -84,8 +143,10 @@ app.kubernetes.io/component: {{ .component }}
   value: {{ . | quote }}
 {{- end }}
 {{- if .Values.redis.enabled }}
+{{ include "file-scanner.redisPasswordEnv" . }}
+{{- /* Kubernetes expands $(REDIS_PASSWORD), defined above. */}}
 - name: WORKER_BROKER_URL
-  value: {{ printf "redis://%s-redis:6379/0" (include "file-scanner.fullname" .) | quote }}
+  value: {{ printf "redis://:$(REDIS_PASSWORD)@%s-redis:6379/0" (include "file-scanner.fullname" .) | quote }}
 {{- end }}
 {{- range .Values.extraEnv }}
 - {{ toYaml . | nindent 2 | trim }}

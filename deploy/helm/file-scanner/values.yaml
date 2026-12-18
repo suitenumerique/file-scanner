@@ -46,7 +46,9 @@ config:
   # Same for the bundled exav service (exav.enabled).
   EXAV_HOSTS: ""
   MAX_UPLOAD_SIZE: "104857600"
-  MAX_URL_SIZE: "2147483648"
+  # At most 2147483645, the largest file clamav scans in full: the app
+  # refuses to start above it while clamav decides alone.
+  MAX_URL_SIZE: "2147483645"
   URL_DOWNLOAD_TIMEOUT: "30"
   DOWNLOAD_MAX_SECONDS: "300"
   # Wall-clock limit (s) on one async scan job, download and scan together.
@@ -209,6 +211,12 @@ clamav:
     StreamMaxLength: 2200M
     MaxFileSize: 2200M
     MaxScanSize: 2200M
+    # Without it, clamd stops at any limit (size, time, recursion) and
+    # answers OK: the file is reported clean. With it, the scan is partial.
+    AlertExceedsMax: "yes"
+    # ms. Under CLAMAV_TIMEOUT (300 s), so clamd reports the time limit
+    # before the scanner stops waiting for the reply.
+    MaxScanTime: "280000"
     # Where INSTREAM data is spooled: the tmp volume below.
     TemporaryDirectory: /tmp
   # Extra clamd.conf options, same mapping (e.g. MaxThreads: "12").
@@ -270,7 +278,7 @@ exav:
   enabled: false
   image:
     repository: ghcr.io/sylvinus/exav
-    tag: "0.0.2"
+    tag: "0.0.3"
     pullPolicy: IfNotPresent
   replicaCount: 1
   port: 3310
@@ -338,6 +346,16 @@ exav:
 # ---------------------------------------------------------------------------
 redis:
   enabled: true
+  # The bundled redis requires a password. Empty password and existingSecret:
+  # the chart generates one into the <release>-redis Secret, and reads it back
+  # from the cluster on upgrade. A render without cluster access (helm
+  # template, Argo CD) generates a new one each time: set one of the two.
+  auth:
+    # Letters, digits and "._~-" only: it goes into WORKER_BROKER_URL as is.
+    password: ""
+    # A Secret holding the password under existingSecretKey, same characters.
+    existingSecret: ""
+    existingSecretKey: redis-password
   image:
     repository: redis
     tag: "7-alpine"
@@ -349,10 +367,17 @@ redis:
     limits:
       memory: 256Mi
 
-# Restrict the bundled redis (no password), clamd and exav (no auth) to the
-# app and worker pods. Needs a CNI that enforces NetworkPolicy.
+# Restrict the bundled redis, clamd and exav (no auth) to the app and worker
+# pods. Needs a CNI that enforces NetworkPolicy: without one, it has no
+# effect.
 networkPolicy:
-  enabled: false
+  enabled: true
+  # Other clients, as NetworkPolicy "from" peers: e.g. the workers of a
+  # second release that serves only the webhooks queue.
+  #   - podSelector:
+  #       matchLabels:
+  #         app.kubernetes.io/instance: file-scanner-webhooks
+  extraIngressFrom: []
 
 metrics:
   serviceMonitor:

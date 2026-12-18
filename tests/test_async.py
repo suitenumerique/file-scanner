@@ -8,10 +8,12 @@ current version (v2) unless they say otherwise.
 
 import base64
 import inspect
+import logging
 import os
 from unittest import mock
 
 import clamd
+import dramatiq
 import pytest
 from conftest import sample
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -83,6 +85,101 @@ def test_creates_job(auth_client):
     assert r.status_code == 202
     assert "job_id" in r.json()
     assert r.json()["status"] == "pending"
+
+
+def test_job_creation_logs_the_host_only(auth_client, caplog):
+    caplog.set_level("INFO", logger="file-scanner")
+    r = auth_client.post(
+        ASYNC_URL,
+        json={
+            "url": "http://example.com/f.pdf?X-Amz-Signature=SECRET",
+            "webhook_url": "http://callback.example.com/av?token=SECRET",
+        },
+    )
+    assert r.status_code == 202
+    assert "for host example.com" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "logger_name",
+    # The names dramatiq gives (dramatiq/worker.py): one consumer per queue.
+    ["dramatiq.worker.WorkerThread", "dramatiq.worker.ConsumerThread(scans)"],
+)
+def test_dramatiq_logs_hide_message_arguments(caplog, logger_name):
+    # dramatiq logs the MessageProxy it consumed with %s, which rendered the
+    # arguments of the message.
+    message = scan_task.message("job1", "http://src/f?sig=SECRET", ["clamav"])
+    logger = logging.getLogger(logger_name)
+    with caplog.at_level("WARNING", logger=logger_name):
+        for logged in (message, dramatiq.MessageProxy(message)):
+            logger.warning("Failed to post_process_message(%s).", logged)
+    assert caplog.text.count(f"scan_task[{message.message_id}]") == 2
+    assert "SECRET" not in caplog.text
+
+
+URL = "https://user:pw@bucket:8443/f/SECRETPATH?X-Amz-Signature=SECRET"
+
+
+@pytest.mark.parametrize(
+    "logger_name, message, args, shown",
+    # The urllib3 log lines that carry the request URL (urllib3 2.x).
+    [
+        (
+            "urllib3.connection",
+            "Failed to parse headers (url=%s): %s",
+            (URL, "x"),
+            "url=https://bucket:8443/<hidden>",
+        ),
+        (
+            # The request target only: host and port are separate arguments.
+            "urllib3.connectionpool",
+            '%s://%s:%s "%s %s %s" %s %s',
+            (
+                "https",
+                "bucket",
+                443,
+                "GET",
+                "/f/SECRETPATH?sig=SECRET",
+                "HTTP/1.1",
+                200,
+                0,
+            ),
+            'https://bucket:443 "GET /<hidden> HTTP/1.1" 200 0',
+        ),
+        (
+            "urllib3.poolmanager",
+            "Redirecting %s -> %s",
+            (URL, URL),
+            "https://bucket:8443/<hidden> -> https://bucket:8443/<hidden>",
+        ),
+        (
+            "urllib3.util.retry",
+            "Incremented Retry for (url='%s'): %r",
+            (URL, 1),
+            "url='https://bucket:8443/<hidden>'",
+        ),
+    ],
+)
+def test_urllib3_logs_keep_only_the_host(caplog, logger_name, message, args, shown):
+    # Host, port, method and status stay for the debugging; the path, the
+    # query and the credentials can give access.
+    with caplog.at_level("DEBUG", logger=logger_name):
+        logging.getLogger(logger_name).warning(message, *args)
+    assert shown in caplog.text
+    for secret in ("SECRET", "pw@", "user:"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("actor", [scan_task, tasks.deliver_webhook])
+def test_actor_debug_log_hides_arguments(caplog, actor):
+    # dramatiq logs every call of an actor with its arguments at DEBUG.
+    with caplog.at_level("DEBUG", logger=actor.logger.name):
+        actor.logger.debug(
+            "Received args=%r kwargs=%r.", ("http://src/f?sig=SECRET",), {}
+        )
+    assert "Received args='<hidden>'" in caplog.text
+    assert "SECRET" not in caplog.text
 
 
 def test_creates_job_with_categories(auth_client):
@@ -234,7 +331,7 @@ def run_task(clamav):
             sent.append(dict(payload))
             return True
 
-        response = mock.MagicMock()
+        response = mock.MagicMock(status_code=200)
         response.headers = (
             {"Content-Length": str(content_length)} if content_length else {}
         )
@@ -490,13 +587,59 @@ def test_task_download_failure_is_transient(run_task):
     assert sent["error_kind"] == "transient"
 
 
+@pytest.mark.parametrize("status", [302, 304])
+def test_task_download_3xx_is_not_the_file(run_task, status):
+    # A 3xx without a Location to follow carries no file: never scan its body.
+    response = mock.MagicMock(status_code=status, is_redirect=False, headers={})
+    (sent,) = run_task(get=lambda *_a, **_k: response)
+    assert sent["error_kind"] == "transient"
+    assert sent["error"] == f"download_failed: HTTP {status}"
+    response.close.assert_called_once()
+    response.iter_content.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (
+            tasks.http_requests.HTTPError(
+                "403 Client Error: Forbidden for url: http://src/f?X-Amz-Signature=S",
+                response=mock.MagicMock(status_code=403, is_redirect=False),
+            ),
+            "HTTP 403",
+        ),
+        (
+            tasks.http_requests.ConnectTimeout("url: /f?X-Amz-Signature=S"),
+            "timed out",
+        ),
+        (
+            tasks.http_requests.ConnectionError("url: /f?X-Amz-Signature=S"),
+            "connection failed",
+        ),
+        (
+            tasks.http_requests.exceptions.SSLError("url: /f?X-Amz-Signature=S"),
+            "TLS error",
+        ),
+        (tasks.http_requests.RequestException("url: /f?X-Amz-Signature=S"), None),
+    ],
+)
+def test_task_download_failure_hides_the_url(run_task, caplog, error, reason):
+    # A presigned query gives access to the file: neither the log nor the
+    # stored result may repeat it.
+    def _fail(*_a, **_k):
+        raise error
+
+    (sent,) = run_task(get=_fail)
+    assert sent["error"] == f"download_failed: {reason or 'RequestException'}"
+    assert "X-Amz-Signature" not in caplog.text
+
+
 # --- webhook delivery actor (its own retriable task) ---
 
 
 def test_deliver_webhook_success():
-    resp = mock.MagicMock()
+    resp = mock.MagicMock(status_code=200)
     resp.is_redirect = False
-    resp.raise_for_status.return_value = None
     with mock.patch.object(tasks._session, "post", return_value=resp) as post:
         tasks.deliver_webhook.fn("http://cb/av", {"job_id": "j"})  # no raise
     post.assert_called_once()
@@ -509,10 +652,44 @@ def test_deliver_webhook_redirect_is_failure():
     resp = mock.MagicMock()
     resp.is_redirect = True
     resp.status_code = 302
-    resp.headers = {"Location": "http://elsewhere.example.com/av"}
+    resp.headers = {"Location": "http://elsewhere.example.com/av?token=SECRET"}
     with mock.patch.object(tasks._session, "post", return_value=resp):
-        with pytest.raises(tasks.http_requests.HTTPError):
+        with pytest.raises(tasks.WebhookDeliveryError) as excinfo:
             tasks.deliver_webhook.fn("http://cb/av", {"job_id": "j"})
+    assert str(excinfo.value) == "HTTP 302 redirect, not followed"
+
+
+@pytest.mark.parametrize("status, headers", [(302, {}), (304, {})])
+def test_deliver_webhook_other_3xx_is_failure(status, headers):
+    # No Location to follow, or a 304: still not a 2xx, so not delivered.
+    resp = mock.MagicMock(is_redirect=False, status_code=status, headers=headers)
+    with mock.patch.object(tasks._session, "post", return_value=resp):
+        with pytest.raises(tasks.WebhookDeliveryError) as excinfo:
+            tasks.deliver_webhook.fn("http://cb/av", {"job_id": "j"})
+    assert str(excinfo.value) == f"HTTP {status}"
+    resp.close.assert_called_once()
+
+
+def test_deliver_webhook_leaves_the_reply_body_unread():
+    # Only the status counts: a receiver must not make the worker read a huge body.
+    resp = mock.MagicMock(is_redirect=False, status_code=200)
+    with mock.patch.object(tasks._session, "post", return_value=resp) as post:
+        tasks.deliver_webhook.fn("http://cb/av", {"job_id": "j"})
+    assert post.call_args.kwargs["stream"] is True
+    resp.close.assert_called_once()
+    resp.iter_content.assert_not_called()
+
+
+def test_deliver_webhook_failure_hides_the_url(caplog):
+    # requests writes the full URL in its messages; a webhook URL can be a secret.
+    resp = mock.MagicMock(is_redirect=False, status_code=500)
+    with mock.patch.object(tasks._session, "post", return_value=resp):
+        with pytest.raises(tasks.WebhookDeliveryError) as excinfo:
+            tasks.deliver_webhook.fn("http://cb/av?token=SECRET", {"job_id": "j"})
+    assert str(excinfo.value) == "HTTP 500"
+    assert excinfo.value.__suppress_context__
+    resp.close.assert_called_once()
+    assert "SECRET" not in caplog.text
 
 
 def test_deliver_webhook_transient_reraises_for_retry():
@@ -878,7 +1055,7 @@ def test_webhook_metrics():
     blocked = sample("filescanner_webhook_deliveries_total", outcome="blocked")
     posts = sample("filescanner_webhook_duration_seconds_count")
 
-    resp = mock.MagicMock(is_redirect=False)
+    resp = mock.MagicMock(is_redirect=False, status_code=200)
     with mock.patch.object(tasks._session, "post", return_value=resp):
         tasks.deliver_webhook.fn("http://cb/av", {"job_id": "j"})
     failure = tasks.http_requests.ConnectionError("reset")

@@ -35,6 +35,10 @@ spec:
     metadata:
       labels:
         {{- include "file-scanner.selectorLabels" (dict "root" . "component" "redis") | nindent 8 }}
+      annotations:
+        # The password is read at start: a new one must restart redis and its
+        # clients together.
+        checksum/redis-secret: {{ include "file-scanner.redisChecksum" . }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -53,8 +57,22 @@ spec:
           image: "{{ .Values.redis.image.repository }}:{{ .Values.redis.image.tag }}"
           imagePullPolicy: {{ .Values.redis.image.pullPolicy }}
           # No persistence: the queue is transient, a restart just drops
-          # in-flight jobs, which the caller's reaper re-submits.
-          args: ["--save", "", "--appendonly", "no"]
+          # in-flight jobs, which the caller's reaper re-submits. The
+          # password goes in on stdin, not on the command line.
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              exec redis-server - --save "" --appendonly no <<EOF
+              requirepass $REDIS_PASSWORD
+              EOF
+          env:
+            {{- include "file-scanner.redisPasswordEnv" . | nindent 12 }}
+            # redis-cli reads it for the probes.
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "file-scanner.redisSecretName" . }}
+                  key: {{ include "file-scanner.redisSecretKey" . }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

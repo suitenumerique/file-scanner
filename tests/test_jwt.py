@@ -250,9 +250,8 @@ def test_webhook_signed_and_verifiable():
 
     def _post(url, **kw):
         captured.update(url=url, data=kw["data"], headers=kw["headers"])
-        resp = mock.MagicMock()
+        resp = mock.MagicMock(status_code=200)
         resp.is_redirect = False
-        resp.raise_for_status.return_value = None
         return resp
 
     with (
@@ -277,9 +276,8 @@ def test_webhook_unsigned_when_no_key():
 
     def _post(url, **kw):
         captured.update(kw["headers"])
-        resp = mock.MagicMock()
+        resp = mock.MagicMock(status_code=200)
         resp.is_redirect = False
-        resp.raise_for_status.return_value = None
         return resp
 
     with (

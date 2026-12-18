@@ -6,6 +6,8 @@ upstream. The only local edits are:
 
 * the operator allowlist is read from this project's ``config.get_settings()``
   (``SSRF_ALLOWED_HOSTS``) instead of Django settings;
+* each hop uses ``_NoRedirectSession``, so requests never reads a 3xx body;
+* the session of a followed hop is closed with its response;
 * no other behavioural change.
 
 It provides a hostname/IP validator plus an HTTP session with IP pinning that
@@ -30,6 +32,19 @@ REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 
 class SSRFValidationError(Exception):
     """Raised when a URL or hostname fails SSRF validation."""
+
+
+class _NoRedirectSession(requests.Session):
+    """A Session that never prepares a redirect of its own.
+
+    Even with ``allow_redirects=False``, requests prepares the next hop for
+    ``Response.next`` and reads the whole 3xx body to do so, with no size
+    limit, also with ``stream=True``. ``SSRFSafeSession`` follows redirects
+    itself, from the ``Location`` header, so this preparation is not used.
+    """
+
+    def get_redirect_target(self, resp):
+        return None
 
 
 def _allowed_hosts() -> set[str]:
@@ -248,7 +263,7 @@ class SSRFSafeSession:
     def _pinned_session(self, url: str) -> tuple[requests.Session, str]:
         """Return an SSRF-pinned Session bound to ``url``'s validated IP."""
         validated_ip, hostname, scheme, port = self._validate_and_unpack(url)
-        session = requests.Session()
+        session = _NoRedirectSession()
         adapter = SSRFProtectedAdapter(
             dest_ip=validated_ip,
             dest_port=port,
@@ -294,15 +309,15 @@ class SSRFSafeSession:
                 return response
 
             next_url = urljoin(current_url, location)
+            response.close()
+            session.close()
             if (
                 urlparse(current_url).scheme == "https"
                 and urlparse(next_url).scheme == "http"
             ):
-                response.close()
                 raise SSRFValidationError(
                     "Refusing to follow HTTPS→HTTP redirect downgrade"
                 )
-            response.close()
             current_url = next_url
 
         raise SSRFValidationError(f"Too many redirects (max {MAX_REDIRECTS})")
